@@ -4,7 +4,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from contree_client.models import FileResponse, ImageImportRegistry, ImageImportRegistryCredentials, OperationStatus
+from contree_client.models import (
+    DirectoryList,
+    FileResponse,
+    ImageImportRegistry,
+    ImageImportRegistryCredentials,
+    OperationStatus,
+)
 from contree_client.profiles import Profile
 from contree_client.testing import ContreeAsyncClient, ContreeClient
 
@@ -52,6 +58,7 @@ class TrackingAsyncClient(ContreeAsyncClient):
 
 def seed(client):
     client.mock("resolve_image", "base")
+    client.mock("inspect_image_list", DirectoryList(path="/", files=[]))
     client.mock("check_image_archive", True)
     client.mock("check_file_exists", True)
     client.mock("import_image", "import-1")

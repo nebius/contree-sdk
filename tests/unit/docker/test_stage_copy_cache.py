@@ -15,18 +15,27 @@ from tests.unit.docker.test_live_copy import archive_bytes
 async def test_stage_copy_cache_reuse_and_invalidation(doc_api, tmp_path, monkeypatch, asynchronous, change):
     doc_api.stage_copy = True
     client = doc_api.async_client if asynchronous else doc_api.sync
-    client.mock(
-        "inspect_image_list",
-        DirectoryList(path="/", files=[source_item("out", is_dir=True), source_item("other", is_dir=True)]),
-    )
     client.mock("inspect_image_archive", [archive_bytes()])
     images = {"tag:base": "base", "tag:source": "source-1"}
 
     def resolve(reference):
         return images.get(reference, reference)
 
+    def inspect_directory(image, path):
+        files = (
+            [source_item("out", is_dir=True), source_item("other", is_dir=True)]
+            if image.startswith("source-") and path == "/"
+            else []
+        )
+        return DirectoryList(path=path, files=files)
+
     monkeypatch.setattr(
         client, "resolve_image", AsyncMock(side_effect=resolve) if asynchronous else Mock(side_effect=resolve)
+    )
+    monkeypatch.setattr(
+        client,
+        "inspect_image_list",
+        AsyncMock(side_effect=inspect_directory) if asynchronous else Mock(side_effect=inspect_directory),
     )
     for _ in range(2):
         doc_api.complete()

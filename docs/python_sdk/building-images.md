@@ -146,10 +146,118 @@ arguments. It interprets a subset of Dockerfile syntax, not the complete Docker 
 `HEALTHCHECK`, `ONBUILD`, and `SHELL` are accepted but have no effect.
 Unknown instructions raise `ValueError`. A nonzero `RUN` exit raises `DockerBuildError`.
 
-The output is a filesystem image. Startup instructions and Docker configuration
-are not reproduced. `ENV`, `WORKDIR`, and `USER` guide build steps; pass the desired
-runtime environment and working directory when executing the resulting image.
-`WORKDIR` sets a command's directory; ensure the directory exists in the image.
+The output is a filesystem image. `ENV` and `WORKDIR` are saved as image defaults,
+including instructions at the end of a stage without a following `RUN`.
+Each `WORKDIR` creates its directory. Relative paths use the current stage's
+working directory, including the inherited image default; `WORKDIR /` selects the root.
+`FROM <stage>` inherits that stage's environment and working directory.
+
+`ARG` values remain available to build commands but are not saved as image defaults.
+Empty `ENV` values raise `DockerBuildError`: the ConTree API treats them as removal,
+not as an empty saved value. Interpolation uses declared build arguments and
+Dockerfile environment values; it does not load environment values from external base images.
+`USER` guides build commands but is not saved as a runtime default.
+Startup instructions are not reproduced.
+
+The builder saves changed defaults with a synthetic `MATERIALIZE` step through
+its normal Session and builder hooks. Default-only saves use the image's shell as
+root. Saves with archives or replacement files use the live transfer path.
+An inherited directory is read with a disposable `pwd` command and cached by image
+identity in the supplied Store. These commands use the image's shell; images used
+with these paths must provide it. All execution remains on ConTree, and no durable
+local files are required by these steps. To replace metadata materialization,
+override `MaterializeKeyword.build_request`; to replace directory discovery,
+override `BuildContext.resolve_workdir` or `AsyncBuildContext.resolve_workdir`.
+The example below uses the existing builder injection points.
+
+<!-- name: test_image_metadata_hooks; fixtures: doc_api, tmp_path -->
+
+```python
+from dataclasses import replace
+
+from contree_sdk.docker import BuildContext, ContreeDockerBuilder
+from contree_sdk.docker.kw_run import MaterializeKeyword
+
+
+class CustomMaterialize(MaterializeKeyword):
+    def build_request(self, ctx):
+        request = super().build_request(ctx)
+        return replace(request, shell=None, command="/usr/local/bin/save-defaults")
+
+
+class ImageContext(BuildContext):
+    def resolve_workdir(self):
+        return self.workdir or "/app"
+
+
+class ImageBuilder(ContreeDockerBuilder):
+    context_class = ImageContext
+
+    def execute_directive(self, directive, context):
+        if isinstance(directive, MaterializeKeyword):
+            directive = CustomMaterialize()
+        super().execute_directive(directive, context)
+```
+
+`/usr/local/bin/save-defaults` in this example is an application-supplied executable
+that exits successfully without changing files. Its image must provide it.
+Supply `builder_type=ImageBuilder` to `sync_build_image` to use this implementation.
+The async builder exposes the matching hooks; its `resolve_workdir` and
+`execute_directive` overrides are awaited.
+
+## COPY archives and temporary storage
+
+Local directories and `COPY --from` directories use deterministic archives.
+The builder preserves empty directories, symbolic links, and hard links. It resolves
+destination symlinks before subsequent `..` components and applies overlapping
+sources in order. Archive extraction into `/` is split into root files, child
+archives, and link operations. Each outgoing archive is limited to 10,000 entries,
+including its root header.
+
+Archive preparation uses process memory and temporary files on the SDK host.
+Each default buffer spills to a temporary file above 8 MiB and closes when its
+preparation scope exits. These files are temporary workspaces, not durable build
+state. Uploaded data and execution remain on ConTree; Store records do not retain
+remote uploads or images.
+
+Override the synchronous `create_archive_buffer` hook on `BuildContext` or
+`AsyncBuildContext` through the builder's `context_class` to remove temporary host
+files. This example keeps archives in memory, so memory consumption can grow with
+archive size:
+
+<!-- name: test_memory_archive_context -->
+
+```python
+from io import BytesIO
+
+from contree_sdk.docker import BuildContext, ContreeDockerBuilder
+
+
+class MemoryArchiveContext(BuildContext):
+    def create_archive_buffer(self):
+        return BytesIO()
+
+
+class MemoryArchiveBuilder(ContreeDockerBuilder):
+    context_class = MemoryArchiveContext
+```
+
+Supply `builder_type=MemoryArchiveBuilder` to `sync_build_image`. The async builder
+uses the same synchronous buffer factory. A factory can also supply another
+seekable binary stream; archive preparation owns and closes each returned stream.
+Standalone `write_local_archive` and `rewrite_image_archive` helpers accept a
+caller-owned `IO[bytes]` output, including `BytesIO`, and do not close it.
+
+`LocalContext.archive_paths` selects archive entries, including recursive traversal.
+Override it to customize selection while retaining the default archive writer.
+`LocalContext.write_archive` is the synchronous hook for replacing archive creation.
+Supply the custom context through the build context's `local` argument.
+The default implementation reads host files only during the call, retains metadata
+in process memory, and leaves the caller's output stream open.
+Existing overrides of `collect`, `walk`, `walk_file`, or `walk_dir` retain the
+flat-file upload behavior, including their destination, ownership, and mode mappings.
+`LocalContext.uses_file_mapping()` detects these overrides. Override it to return
+`False` when migrating a subclass to `archive_paths` and `write_archive`.
 
 ## Configuration
 

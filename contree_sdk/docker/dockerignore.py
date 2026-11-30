@@ -4,9 +4,8 @@ Rules are matched in order against POSIX-style paths relative to the context
 root. The last matching rule wins (`!` re-includes a previously ignored
 path). Globs: `*` matches anything except `/`, `**` matches zero or more
 path components, `?` matches one character, `[...]` is a character class.
-Only a pattern containing `**` (explicit) crosses directory depth; a bare
-pattern with no `/` at all (e.g. `secret.txt`) is anchored to the context
-root, matching Docker's own documented `.dockerignore` behavior.
+Rules also match parent paths. A later exception can re-include a child
+below an excluded directory.
 """
 
 from __future__ import annotations
@@ -42,12 +41,57 @@ def parse_dockerignore(context_dir: Path) -> tuple[DockerignoreRule, ...]:
 
 
 def is_ignored(rel_path: str, rules: tuple[DockerignoreRule, ...]) -> bool:
-    # rules apply in order; the last match wins (negation re-includes)
+    """Apply ordered rules to the path and its parents; the last match wins.
+
+    Returns:
+        Whether the last matching rule excludes this path.
+
+    """
+    parts = rel_path.split("/")
+    candidates = ["/".join(parts[:index]) for index in range(1, len(parts) + 1)]
     ignored = False
     for rule in rules:
-        if rule.regex.fullmatch(rel_path):
+        if any(rule.regex.fullmatch(candidate) for candidate in candidates):
             ignored = not rule.negate
     return ignored
+
+
+def may_include_descendants(rel_path: str, rules: tuple[DockerignoreRule, ...]) -> bool:
+    """Check whether a later exception can reach inside an ignored directory.
+
+    Returns:
+        Whether traversal can find an included descendant.
+
+    """
+    parts = rel_path.split("/")
+    candidates = ["/".join(parts[:index]) for index in range(1, len(parts) + 1)]
+    last_match = -1
+    for index, rule in enumerate(rules):
+        if any(rule.regex.fullmatch(candidate) for candidate in candidates):
+            last_match = index
+    if last_match < 0 or rules[last_match].negate:
+        return True
+    return any(
+        rule.negate and pattern_may_match_descendant(rule.raw.strip()[1:].strip(), rel_path)
+        for rule in rules[last_match + 1 :]
+    )
+
+
+def pattern_may_match_descendant(pattern: str, rel_path: str) -> bool:
+    """Compare fixed components; retain ambiguous patterns that can cross '/'.
+
+    Returns:
+        Whether the pattern can match a descendant of the path.
+
+    """
+    components = pattern.strip("/").split("/")
+    for pattern_part, path_part in zip(components, rel_path.split("/"), strict=False):
+        unfinished_class = any("]" not in suffix for suffix in pattern_part.split("[")[1:])
+        if "**" in pattern_part or unfinished_class:
+            return True
+        if ignored_pattern(pattern_part).fullmatch(path_part) is None:
+            return False
+    return True
 
 
 def ignored_pattern(line: str) -> re.Pattern[str]:

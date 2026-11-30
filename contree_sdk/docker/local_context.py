@@ -12,10 +12,16 @@ import fnmatch
 import hashlib
 import os
 import posixpath
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import IO, TYPE_CHECKING
 
 from .dockerignore import DockerignoreRule, is_ignored, parse_dockerignore
+
+
+if TYPE_CHECKING:
+    from .archive import ArchiveInfo
 
 
 DEFAULT_FILE_EXCLUDES = (
@@ -64,6 +70,43 @@ class LocalContext:
         if is_ignored(rel_path, self.dockerignore):
             return True
         return matches_default_excludes(rel_path)
+
+    def uses_file_mapping(self) -> bool:
+        """Keep custom mapping hooks on the flat-file upload path.
+
+        Override to return False when a subclass migrates to archive hooks.
+        This check uses process memory and retains no resources.
+
+        Returns:
+            Whether COPY and ADD must preserve custom flat-file mapping.
+
+        """
+        return any(
+            getattr(getattr(self, name), "__func__", None) is not getattr(LocalContext, name)
+            for name in ("collect", "walk", "walk_file", "walk_dir")
+        )
+
+    def archive_paths(self, path: Path, *, follow_symlink: bool = False) -> Iterator[Path]:
+        """Select host paths while preserving links and Dockerignore exceptions.
+
+        Returns:
+            A lazy iterator over this context's host files, with no retained handles.
+
+        """
+        from .archive import local_archive_paths
+
+        return local_archive_paths(self, path, follow_symlink=follow_symlink)
+
+    def write_archive(self, source: str, output: IO[bytes], *, mode_override: int | None = None) -> ArchiveInfo | None:
+        """Write selected host files to a caller-owned seekable binary stream.
+
+        Returns:
+            Process-memory metadata, or None when the source is excluded.
+
+        """
+        from .archive import write_local_archive
+
+        return write_local_archive(self, source, output, mode_override=mode_override)
 
     def collect(
         self, sources: tuple[str, ...], dest: str, *, uid: int, gid: int, mode_override: int | None

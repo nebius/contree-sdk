@@ -9,7 +9,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import ClassVar, cast
+from typing import IO, TYPE_CHECKING, ClassVar, cast
 
 from contree_client.models import EventDataStream, InstanceResult
 from contree_client.types import ContreeAsyncClient, ContreeSyncClient
@@ -17,6 +17,7 @@ from contree_client.types import ContreeAsyncClient, ContreeSyncClient
 from contree_sdk.exceptions import DockerBuildError
 from contree_sdk.execution import RunRequest
 from contree_sdk.file_sources import AsyncFileSources, SyncFileSources
+from contree_sdk.reuse import async_lookup_result, async_remember_result, lookup_result, remember_result
 from contree_sdk.scope import StoreScope
 from contree_sdk.session.asyncio import ContreeAsyncSession
 from contree_sdk.session.cleanup import owned_async_operation, owned_operation
@@ -31,6 +32,10 @@ from .local_context import LocalContext
 from .url_fetch import AsyncFetchResponse, FetchResponse
 from .url_fetch import http_fetch as default_http_fetch
 from .url_fetch import http_fetch_async as default_http_fetch_async
+
+
+if TYPE_CHECKING:
+    from .transfer import StagedArchive, StagedLink
 
 
 BUILD_TIMEOUT_DEFAULT = 600
@@ -93,6 +98,7 @@ class PendingFile:
     uid: int
     gid: int
     mode: str  # octal like "0644"
+    replace_existing: bool = False
 
 
 def upload_file_spec_for(pending: PendingFile) -> UploadFileSpec:
@@ -116,7 +122,10 @@ class BuildContext:
     declared_args: set[str] = field(default_factory=set)
     arg_defaults: dict[str, str] = field(default_factory=dict)
     env: dict[str, str] = field(default_factory=dict)
-    workdir: str = "/"
+    workdir: str = ""
+    persisted_env: dict[str, str] = field(default_factory=dict)
+    persisted_workdir: str = ""
+    stage_settings: dict[str, tuple[dict[str, str], str]] = field(default_factory=dict)
     user: str = ""
     parent_hash: str = ""
     # Sealed build stages: every FROM past the first closes the stage
@@ -126,6 +135,7 @@ class BuildContext:
     stage_images: list[str] = field(default_factory=list)
     current_stage_alias: str = ""
     pending: list[PendingFile] = field(default_factory=list)
+    archives: list[StagedArchive | StagedLink] = field(default_factory=list)
     no_cache: bool = False
     timeout: int = BUILD_TIMEOUT_DEFAULT
     last_cache_hit: bool = False
@@ -175,7 +185,9 @@ class BuildContext:
         if self.progress.current is not None:
             self.progress.current.result = result
         if not effective.disposable:
-            session.commit_result(operation, title=effective.title, data={"docker_hash": branch})
+            entry = session.commit_result(operation, title=effective.title, data={"docker_hash": branch})
+            if entry is None:
+                raise DockerBuildError("build operation result was not saved by the session")
         return result
 
     def execute_directive(self, directive: DockerKeyword) -> None:
@@ -217,12 +229,80 @@ class BuildContext:
             sort_keys=True,
         )
 
+    def resolve_workdir(self) -> str:
+        """Resolve the inherited image directory through a disposable, caller-configured session.
+
+        Execution uses the remote image's shell and requires no local files. The
+        borrowed Store caches the result by image identity. Override this method
+        through the builder's ``context_class`` to replace the probe, as shown
+        in the building-images guide.
+
+        Returns:
+            The absolute image directory, cached in the supplied Store by image identity.
+
+        """
+        if self.workdir:
+            return self.workdir
+        from .kw_workdir import read_workdir_result
+
+        namespace = self.cache_namespace("docker.workdir")
+        cached = lookup_result(self.store, namespace, self.last_image)
+        cwd = cached.get("cwd") if cached is not None else None
+        if isinstance(cwd, str) and cwd.startswith("/"):
+            self.workdir = self.persisted_workdir = cwd
+            return cwd
+        result = self.run_operation(RunRequest(shell="pwd", disposable=True, timeout=self.timeout or None), branch="")
+        cwd = read_workdir_result(result)
+        remember_result(self.store, namespace, self.last_image, {"cwd": cwd})
+        self.workdir = self.persisted_workdir = cwd
+        return cwd
+
+    def create_archive_buffer(self) -> IO[bytes]:  # noqa: PLR6301 - public factory hook
+        """Create an owned seekable stream for one archive preparation scope.
+
+        The default uses 8 MiB of process memory before spilling to a temporary
+        host file. The caller closes it before the build scope exits. Override
+        this hook through ``context_class`` with BytesIO or another seekable
+        stream to remove temporary host files; see the building-images guide.
+
+        Returns:
+            A new binary stream owned by the calling preparation scope.
+
+        """
+        from .archive import ArchiveBuffer
+
+        return ArchiveBuffer(max_size=8 * 1024 * 1024)
+
+    def metadata_changed(self) -> bool:
+        """Check the selected image's tracked defaults.
+
+        Returns:
+            Whether Dockerfile defaults changed since the last saved boundary.
+
+        """
+        return self.env != self.persisted_env or self.workdir != self.persisted_workdir
+
+    def remember_metadata(self) -> None:
+        """Record defaults after successful materialization or a compatible cache hit."""
+        self.persisted_env = dict(self.env)
+        self.persisted_workdir = self.workdir
+
     def pending_repr(self) -> str:
         return json.dumps(
-            [
-                {"path": p.instance_path, "sha": p.sha256, "uid": p.uid, "gid": p.gid, "mode": p.mode}
-                for p in self.pending
-            ],
+            {
+                "files": [
+                    {
+                        "path": p.instance_path,
+                        "sha": p.sha256,
+                        "uid": p.uid,
+                        "gid": p.gid,
+                        "mode": p.mode,
+                        "replace": p.replace_existing,
+                    }
+                    for p in self.pending
+                ],
+                "archives": [archive.cache_repr() for archive in self.archives],
+            },
             sort_keys=True,
         )
 
@@ -321,13 +401,17 @@ class AsyncBuildContext:
     declared_args: set[str] = field(default_factory=set)
     arg_defaults: dict[str, str] = field(default_factory=dict)
     env: dict[str, str] = field(default_factory=dict)
-    workdir: str = "/"
+    workdir: str = ""
+    persisted_env: dict[str, str] = field(default_factory=dict)
+    persisted_workdir: str = ""
+    stage_settings: dict[str, tuple[dict[str, str], str]] = field(default_factory=dict)
     user: str = ""
     parent_hash: str = ""
     stages: dict[str, str] = field(default_factory=dict)
     stage_images: list[str] = field(default_factory=list)
     current_stage_alias: str = ""
     pending: list[PendingFile] = field(default_factory=list)
+    archives: list[StagedArchive | StagedLink] = field(default_factory=list)
     no_cache: bool = False
     timeout: int = BUILD_TIMEOUT_DEFAULT
     last_cache_hit: bool = False
@@ -371,7 +455,9 @@ class AsyncBuildContext:
         if self.progress.current is not None:
             self.progress.current.result = result
         if not effective.disposable:
-            await session.commit_result(operation, title=effective.title, data={"docker_hash": branch})
+            entry = await session.commit_result(operation, title=effective.title, data={"docker_hash": branch})
+            if entry is None:
+                raise DockerBuildError("build operation result was not saved by the session")
         return result
 
     async def execute_directive(self, directive: DockerKeyword) -> None:
@@ -422,12 +508,82 @@ class AsyncBuildContext:
             sort_keys=True,
         )
 
+    async def resolve_workdir(self) -> str:
+        """Resolve the inherited image directory through a disposable, caller-configured session.
+
+        Execution uses the remote image's shell and requires no local files. The
+        borrowed Store caches the result by image identity. Override this method
+        through the builder's ``context_class`` to replace the probe, as shown
+        in the building-images guide.
+
+        Returns:
+            The absolute image directory, cached in the supplied Store by image identity.
+
+        """
+        if self.workdir:
+            return self.workdir
+        from .kw_workdir import read_workdir_result
+
+        namespace = self.cache_namespace("docker.workdir")
+        cached = await async_lookup_result(self.store, namespace, self.last_image)
+        cwd = cached.get("cwd") if cached is not None else None
+        if isinstance(cwd, str) and cwd.startswith("/"):
+            self.workdir = self.persisted_workdir = cwd
+            return cwd
+        result = await self.run_operation(
+            RunRequest(shell="pwd", disposable=True, timeout=self.timeout or None), branch=""
+        )
+        cwd = read_workdir_result(result)
+        await async_remember_result(self.store, namespace, self.last_image, {"cwd": cwd})
+        self.workdir = self.persisted_workdir = cwd
+        return cwd
+
+    def create_archive_buffer(self) -> IO[bytes]:  # noqa: PLR6301 - public factory hook
+        """Create an owned seekable stream for one archive preparation scope.
+
+        The default uses 8 MiB of process memory before spilling to a temporary
+        host file. The caller closes it before the build scope exits. Override
+        this hook through ``context_class`` with BytesIO or another seekable
+        stream to remove temporary host files; see the building-images guide.
+
+        Returns:
+            A new binary stream owned by the calling preparation scope.
+
+        """
+        from .archive import ArchiveBuffer
+
+        return ArchiveBuffer(max_size=8 * 1024 * 1024)
+
+    def metadata_changed(self) -> bool:
+        """Check the selected image's tracked defaults.
+
+        Returns:
+            Whether Dockerfile defaults changed since the last saved boundary.
+
+        """
+        return self.env != self.persisted_env or self.workdir != self.persisted_workdir
+
+    def remember_metadata(self) -> None:
+        """Record defaults after successful materialization or a compatible cache hit."""
+        self.persisted_env = dict(self.env)
+        self.persisted_workdir = self.workdir
+
     def pending_repr(self) -> str:
         return json.dumps(
-            [
-                {"path": p.instance_path, "sha": p.sha256, "uid": p.uid, "gid": p.gid, "mode": p.mode}
-                for p in self.pending
-            ],
+            {
+                "files": [
+                    {
+                        "path": p.instance_path,
+                        "sha": p.sha256,
+                        "uid": p.uid,
+                        "gid": p.gid,
+                        "mode": p.mode,
+                        "replace": p.replace_existing,
+                    }
+                    for p in self.pending
+                ],
+                "archives": [archive.cache_repr() for archive in self.archives],
+            },
             sort_keys=True,
         )
 

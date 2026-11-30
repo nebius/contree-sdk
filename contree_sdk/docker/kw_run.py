@@ -47,6 +47,8 @@ class RunKeyword(DockerKeyword):
         return f"RUN {json.dumps(list(self.parts))}"
 
     def execute(self, ctx: BuildContext) -> None:
+        if ctx.metadata_changed() or ctx.archives or any(item.replace_existing for item in ctx.pending):
+            ctx.execute_directive(MaterializeKeyword())
         # RUN is not one of Docker's ${VAR}-substituted instructions - the remote shell
         # (or, for exec-form, whatever the argv itself invokes) expands $VAR at runtime
         # using the process environment, so `self.parts` is sent verbatim.
@@ -67,6 +69,8 @@ class RunKeyword(DockerKeyword):
         ctx.pending.clear()
 
     async def execute_async(self, ctx: AsyncBuildContext) -> None:
+        if ctx.metadata_changed() or ctx.archives or any(item.replace_existing for item in ctx.pending):
+            await ctx.execute_directive(MaterializeKeyword())
         contribution = f"RUN shell={self.shell_form} parts={json.dumps(list(self.parts))}"
         chain = ctx.chain(contribution)
         branch_name = f"layer:{chain}"
@@ -96,13 +100,81 @@ class RunKeyword(DockerKeyword):
             shell=command if shell else None,
             args=tuple(args),
             env={**ctx.arg_values(), **ctx.env} or None,
-            cwd=ctx.workdir if ctx.workdir != "/" else None,
+            cwd=ctx.workdir or None,
             files=ctx.pending_files_payload() if ctx.pending else None,
             disposable=False,
             hostname="linuxkit",
             truncate_output_at=65536,
             timeout=ctx.timeout if ctx.timeout else None,
         )
+
+
+@dataclass(frozen=True, repr=False)
+class MaterializeKeyword(RunKeyword):
+    """Save pending files and image defaults through the configured builder dispatcher.
+
+    Default-only saves use the remote image's shell as root. Replace
+    ``build_request`` in a subclass selected by the builder's ``execute_directive``
+    hook to use another executable. Archive and replacement-file saves use the
+    live transfer path. See the building-images guide for resource lifetimes and
+    replacement examples. The context and Session retain ownership of staging
+    and execution; this directive borrows them.
+    """
+
+    NAME: ClassVar[str] = "MATERIALIZE"
+    parts: tuple[str, ...] = (":",)
+
+    def __repr__(self) -> str:
+        return self.NAME
+
+    def serialize(self) -> str:
+        return f"{self.NAME} shell={json.dumps(self.parts[0])} preserve_env=True preserve_cwd=True uid=0 gid=0"
+
+    def build_request(self, ctx: BuildContext | AsyncBuildContext) -> RunRequest:
+        return RunRequest(
+            shell=self.parts[0],
+            env=dict(ctx.env) or None,
+            cwd=ctx.workdir or None,
+            preserve_env=True,
+            preserve_cwd=True,
+            uid=0,
+            gid=0,
+            files=ctx.pending_files_payload() if ctx.pending else None,
+            timeout=ctx.timeout or None,
+            hostname="linuxkit",
+        )
+
+    def execute(self, ctx: BuildContext) -> None:
+        chain = ctx.chain(self.serialize())
+        branch = f"layer:{chain}"
+        if ctx.try_cache_hit(branch) is None:
+            if ctx.archives or any(item.replace_existing for item in ctx.pending):
+                from .transfer import apply_transfers
+
+                apply_transfers(ctx, branch=branch)
+            else:
+                result = ctx.run_operation(self.build_request(ctx), branch=branch)
+                check_success(result, self.parts, True)
+        ctx.parent_hash = chain
+        ctx.pending.clear()
+        ctx.archives.clear()
+        ctx.remember_metadata()
+
+    async def execute_async(self, ctx: AsyncBuildContext) -> None:
+        chain = ctx.chain(self.serialize())
+        branch = f"layer:{chain}"
+        if await ctx.try_cache_hit(branch) is None:
+            if ctx.archives or any(item.replace_existing for item in ctx.pending):
+                from .transfer import apply_transfers_async
+
+                await apply_transfers_async(ctx, branch=branch)
+            else:
+                result = await ctx.run_operation(self.build_request(ctx), branch=branch)
+                check_success(result, self.parts, True)
+        ctx.parent_hash = chain
+        ctx.pending.clear()
+        ctx.archives.clear()
+        ctx.remember_metadata()
 
 
 def check_success(result: InstanceResult, parts: tuple[str, ...], shell_form: bool) -> None:

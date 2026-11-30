@@ -438,7 +438,7 @@ invalidates the source RUN and the stage copy that depends on its output.
 <!--
 name: test_multistage_rebuild; fixtures: doc_api, doc_stage_file
 ```python
-for _ in range(4):
+for _ in range(6):
     doc_api.complete()
 ```
 -->
@@ -487,10 +487,10 @@ with ContreeClient.from_profile(profiles.from_env() or profiles.resolve_profile(
     (context / "message.txt").write_text("two\n")
     changed_image, changed_runs = rebuild()
 
-assert len(first_runs) == 2  # Source RUN and snapshot of the attached stage file.
+assert len(first_runs) == 3  # Source COPY, RUN, and snapshot of the attached stage file.
 assert repeated_runs == ignored_runs == []
 assert first_image == repeated_image == ignored_image
-assert len(changed_runs) == 2
+assert len(changed_runs) == 3
 ```
 
 ::::
@@ -500,7 +500,7 @@ assert len(changed_runs) == 2
 <!--
 name: async test_multistage_rebuild_async; fixtures: doc_api, doc_stage_file
 ```python
-for _ in range(4):
+for _ in range(6):
     doc_api.complete()
 ```
 -->
@@ -549,10 +549,10 @@ async with ContreeAsyncClient.from_profile(profiles.from_env() or profiles.resol
     (context / "message.txt").write_text("two\n")
     changed_image, changed_runs = await rebuild()
 
-assert len(first_runs) == 2  # Source RUN and snapshot of the attached stage file.
+assert len(first_runs) == 3  # Source COPY, RUN, and snapshot of the attached stage file.
 assert repeated_runs == ignored_runs == []
 assert first_image == repeated_image == ignored_image
-assert len(changed_runs) == 2
+assert len(changed_runs) == 3
 ```
 
 ::::
@@ -566,10 +566,19 @@ client expiry. Before reuse, the builder checks the uploaded file with HEAD;
 a missing upload is downloaded from the image and uploaded again. Cached layers also receive a
 HEAD check, and missing images are rebuilt. Store retention still applies.
 
-The live API restores regular-file permission bits from tar. Its current
-implementation creates archive directories with mode `0755` and does not restore
-ownership or timestamps. Explicit directory overrides apply after unpacking. File attachments retain
-the source file mode and ownership unless COPY overrides them.
+The builder normalizes archives, preserves empty directories and links, and
+restores ownership and special permission bits after unpacking. Existing destination
+roots retain their owner and mode. Explicit `--chown` and `--chmod` apply to copied
+entries. File attachments retain source metadata unless COPY overrides it.
+Timestamps are not restored. Metadata corrections can require `chown` and `chmod`
+in the image; root links can require `ln -T`. These commands use explicit arguments,
+not a shell. The operation can be customized through the supplied `session_factory`.
+
+Archive application waits for VM lifecycle readiness, applies inputs in source
+order, stops the main process, and commits its confirmed result. Failure or
+cancellation does not publish a reusable COPY layer. Async application calls and
+operation waits share a deadline. Synchronous API calls use the supplied client's
+transport timeout; the SDK does not replace its transport or retry policy.
 
 ## Observe a live build
 
@@ -592,7 +601,7 @@ final result.
 `event.step.id` is unique within one build. `event.step.index` is the zero-based
 parsed directive index, including ARG and metadata instructions. Synthetic steps
 have `index=None`. A nested step has `parent_id` set to its enclosing step's ID.
-A final COPY/ADD flush appears as a synthetic `RUN :`; a stage flush appears as a
+A final COPY/ADD flush appears as a synthetic `MATERIALIZE`; a stage flush appears as a
 child of the next FROM. If a nested step fails, both it and its parent report the
 same exception.
 

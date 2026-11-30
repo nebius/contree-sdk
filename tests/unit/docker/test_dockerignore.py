@@ -1,6 +1,6 @@
 import pytest
 
-from contree_sdk.docker.dockerignore import ignored_pattern, is_ignored, parse_dockerignore
+from contree_sdk.docker.dockerignore import ignored_pattern, is_ignored, may_include_descendants, parse_dockerignore
 from contree_sdk.docker.local_context import LocalContext
 
 
@@ -189,3 +189,52 @@ def test_mode_override_applies_to_file(tmp_path):
     local = LocalContext.from_dir(tmp_path)
     mapped = local.collect(("a.sh",), "/a.sh", uid=0, gid=0, mode_override=0o755)
     assert mapped[0].mode == 0o755
+
+
+@pytest.mark.parametrize("parent_pattern", ["assets", "assets/"])
+def test_later_exception_overrides_ignored_parent(tmp_path, parent_pattern):
+    (tmp_path / ".dockerignore").write_text(f"{parent_pattern}\n!assets/keep.txt\n")
+    rules = parse_dockerignore(tmp_path)
+    assert not is_ignored("assets/keep.txt", rules)
+    assert is_ignored("assets/drop.txt", rules)
+    assert is_ignored("assets", rules)
+
+
+def test_later_parent_rule_overrides_file_exception(tmp_path):
+    (tmp_path / ".dockerignore").write_text("!assets/keep.txt\nassets\n")
+    rules = parse_dockerignore(tmp_path)
+    assert is_ignored("assets/keep.txt", rules)
+    assert not may_include_descendants("assets", rules)
+
+
+def test_reincluded_parent_applies_to_descendants(tmp_path):
+    (tmp_path / ".dockerignore").write_text("assets\n!assets/public\n")
+    rules = parse_dockerignore(tmp_path)
+    assert not is_ignored("assets/public/keep.txt", rules)
+    assert is_ignored("assets/private/drop.txt", rules)
+
+
+@pytest.mark.parametrize(
+    ("exception", "expected"),
+    [
+        ("tree/keep.log", False),
+        ("tree/cache*/keep.txt", False),
+        ("tree/volume-data/keep.txt", True),
+        ("tree/*-data/keep.txt", True),
+        ("tree/vol?me-data/keep.txt", True),
+        ("tree/[cv]olume-data/keep.txt", True),
+        ("tree/[cx]olume-data/keep.txt", False),
+        ("tree/**/keep.txt", True),
+        ("**/keep.txt", True),
+    ],
+)
+def test_descendant_exception_must_reach_the_ignored_directory(tmp_path, exception, expected):
+    (tmp_path / ".dockerignore").write_text(f"tree/volume-data/\n!{exception}\n")
+    assert may_include_descendants("tree/volume-data", parse_dockerignore(tmp_path)) is expected
+
+
+def test_character_class_crossing_separator_is_not_pruned(tmp_path):
+    (tmp_path / ".dockerignore").write_text("tree/a/\n!tree/[a][b/c]keep.txt\n")
+    rules = parse_dockerignore(tmp_path)
+    assert not is_ignored("tree/a/keep.txt", rules)
+    assert may_include_descendants("tree/a", rules)

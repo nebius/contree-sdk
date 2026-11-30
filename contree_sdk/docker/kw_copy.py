@@ -13,20 +13,31 @@ import asyncio
 import json
 import posixpath
 import shlex
-from dataclasses import dataclass, field
+from collections import deque
+from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import ClassVar, TypedDict
 
+from contree_client.models import FileItem
+
+from contree_sdk.file_io import run_file_io
 from contree_sdk.files import UploadFileSpec
 from contree_sdk.reuse import async_lookup_result, async_remember_result, lookup_result, remember_result
 from contree_sdk.upload_cache import async_upload_snapshot, upload_snapshot
 
+from .archive import local_source
 from .context import AsyncBuildContext, BuildContext, PendingFile, resolve_stage_ref
-from .copy_layer import UploadedArchive, apply_copy_layer, apply_copy_layer_async
 from .copy_source import CopySource, export_source, export_source_async
 from .keyword import DockerKeyword
 from .kw_from import resolve_or_import, resolve_or_import_async
-from .local_context import MappedFile
+from .kw_run import MaterializeKeyword
+from .local_context import MappedFile, default_mode
+from .metadata import inspect_destination, inspect_destination_async
+from .transfer import StagedArchive, apply_transfers, apply_transfers_async, stage_archive, stage_archive_async
 
+
+MAX_DESTINATION_SYMLINKS = 40
+SPOOL_MAX_MEMORY = 8 * 1024 * 1024
 
 MIN_COPY_LIKE_ARGS = 2
 OVERRIDE_COMMAND_MAX_LENGTH = 16 * 1024
@@ -200,26 +211,54 @@ def upload_files(ctx: BuildContext, files: list[MappedFile]) -> dict[str, tuple[
 
 
 def stage_copy(ctx: BuildContext, sources: tuple[str, ...], dest: str, chown: str, chmod: str) -> None:
-    """Resolve sources via `LocalContext`, upload, append to `ctx.pending`."""
-    sub_sources = tuple(ctx.substitute(s) for s in sources)
-    sub_dest = ctx.substitute(dest)
-    sub_chown = ctx.substitute(chown)
-    sub_chmod = ctx.substitute(chmod)
-
-    if not posixpath.isabs(sub_dest):
-        sub_dest = posixpath.normpath(posixpath.join(ctx.workdir or "/", sub_dest))
-
-    uid, gid = parse_chown(sub_chown)
-    mode_override = parse_chmod(sub_chmod)
-
-    mapped = ctx.local.collect(sub_sources, sub_dest, uid=uid, gid=gid, mode_override=mode_override)
-    if not mapped:
+    if ctx.pending or ctx.archives:
+        ctx.execute_directive(MaterializeKeyword())
+    sources = tuple(ctx.substitute(source) for source in sources)
+    target = ctx.substitute(dest)
+    if not posixpath.isabs(target):
+        target = posixpath.join(ctx.resolve_workdir(), target)
+    owner = parse_chown(ctx.substitute(chown)) if chown else None
+    mode = parse_chmod(ctx.substitute(chmod))
+    if ctx.local.uses_file_mapping():
+        stage_mapped_files(ctx, sources, target, owner or (0, 0), mode)
         return
+    for source in sources:
+        path = local_source(ctx.local, source)
+        if next(ctx.local.archive_paths(path, follow_symlink=True), None) is None:
+            continue
+        if ctx.pending or ctx.archives:
+            ctx.execute_directive(MaterializeKeyword())
+        directory = path.is_dir()
+        destination, name = archive_destination(ctx, target, path.name, directory, len(sources) > 1)
+        if directory:
+            with ctx.create_archive_buffer() as buffer:
+                info = ctx.local.write_archive(source, buffer, mode_override=mode)
+                if info is not None:
+                    stage_archive(ctx, buffer, info, destination, owner)
+        else:
+            destination = posixpath.join(destination, name or path.name)
+            uid, gid = owner or (0, 0)
+            mapped = MappedFile(str(path), destination, uid, gid, default_mode(path) if mode is None else mode)
+            file_uuid, sha256 = upload_files(ctx, [mapped])[str(path)]
+            existing = inspect_destination(ctx, destination, {})
+            ctx.pending.append(
+                replace(
+                    pending_file_for(mapped, file_uuid=file_uuid, sha256=sha256), replace_existing=existing is not None
+                )
+            )
 
+
+def stage_mapped_files(
+    ctx: BuildContext, sources: tuple[str, ...], target: str, owner: tuple[int, int], mode: int | None
+) -> None:
+    mapped = ctx.local.collect(sources, target, uid=owner[0], gid=owner[1], mode_override=mode)
     uploaded = upload_files(ctx, mapped)
-    for mf in mapped:
-        file_uuid, sha256 = uploaded[mf.host_path]
-        ctx.pending.append(pending_file_for(mf, file_uuid=file_uuid, sha256=sha256))
+    for item in mapped:
+        file_uuid, sha256 = uploaded[item.host_path]
+        existing = inspect_destination(ctx, item.instance_path, {})
+        ctx.pending.append(
+            replace(pending_file_for(item, file_uuid=file_uuid, sha256=sha256), replace_existing=existing is not None)
+        )
 
 
 def resolve_stage_image(ctx: BuildContext, ref: str) -> str:
@@ -231,11 +270,19 @@ def resolve_stage_image(ctx: BuildContext, ref: str) -> str:
 
 
 def resolve_image_copy(
-    ctx: BuildContext | AsyncBuildContext, image_uuid: str, sources: tuple[str, ...], dest: str, chown: str, chmod: str
+    ctx: BuildContext | AsyncBuildContext,
+    image_uuid: str,
+    sources: tuple[str, ...],
+    dest: str,
+    chown: str,
+    chmod: str,
+    *,
+    workdir: str | None = None,
 ) -> CopyKeyword:
     target = ctx.substitute(dest)
     is_directory = target.endswith("/") or len(sources) > 1
-    target = posixpath.normpath(posixpath.join(ctx.workdir or "/", target))
+    base = (ctx.workdir or "/") if workdir is None else workdir
+    target = posixpath.normpath(posixpath.join(base, target))
     return CopyKeyword(
         from_stage=image_uuid,
         sources=tuple(posixpath.normpath(posixpath.join("/", ctx.substitute(src))) for src in sources),
@@ -278,24 +325,52 @@ def directory_overrides(source: CopySource, copy: CopyKeyword) -> list[str]:
 def copy_from_image(
     ctx: BuildContext, from_stage: str, sources: tuple[str, ...], dest: str, chown: str, chmod: str
 ) -> None:
+    if ctx.pending or ctx.archives:
+        ctx.execute_directive(MaterializeKeyword())
     image = resolve_stage_image(ctx, ctx.substitute(from_stage))
-    copy = resolve_image_copy(ctx, image, sources, dest, chown, chmod)
-    for path in copy.sources:
-        directive = CopyKeyword(from_stage=image, sources=(path,), dest=copy.dest, chown=copy.chown, chmod=copy.chmod)
-        chain = ctx.chain(directive.serialize())
+    target = ctx.substitute(dest)
+    if not posixpath.isabs(target):
+        target = posixpath.join(ctx.resolve_workdir(), target)
+    owner = parse_chown(ctx.substitute(chown)) if chown else None
+    mode = parse_chmod(ctx.substitute(chmod))
+    for path in sources:
+        if ctx.pending or ctx.archives:
+            ctx.execute_directive(MaterializeKeyword())
+        path = posixpath.normpath(posixpath.join("/", ctx.substitute(path)))
+        directive = CopyKeyword(
+            from_stage=image, sources=(path,), dest=target, chown=ctx.substitute(chown), chmod=ctx.substitute(chmod)
+        )
+        chain = ctx.chain(
+            directive.serialize() + " archive=normalized preserve_root=True preserve_env=True preserve_cwd=True"
+        )
         branch = f"layer:{chain}"
         if ctx.try_cache_hit(branch) is not None:
             ctx.parent_hash = chain
-            ctx.pending.clear()
+            ctx.remember_metadata()
             continue
-        source = export_source(ctx, image, path)
+        source = export_source(ctx, image, path, mode_override=mode)
+        destination, name = archive_destination(ctx, target, posixpath.basename(path), source.is_dir, len(sources) > 1)
         if not source.is_dir:
-            stage_image_file(ctx, source, path, copy)
+            resolved = replace(directive, dest=posixpath.join(destination, name or posixpath.basename(path)))
+            stage_image_file(ctx, source, path, resolved)
+            existing = inspect_destination(ctx, resolved.dest, {})
+            ctx.pending[-1] = replace(ctx.pending[-1], replace_existing=existing is not None)
             continue
-        archive = UploadedArchive(source.uuid, posixpath.normpath(copy.dest))
-        apply_copy_layer(ctx, archive, directory_overrides(source, copy), branch=branch)
+        if destination == "/":
+            with ctx.create_archive_buffer() as buffer:
+                prepared = export_source(ctx, image, path, mode_override=mode, prepared=buffer)
+                if prepared.archive_info is None:
+                    raise ValueError("directory export has no archive metadata")
+                stage_archive(ctx, buffer, prepared.archive_info, destination, owner)
+        else:
+            if source.archive_info is None:
+                raise ValueError("directory export has no archive metadata")
+            ctx.archives.append(StagedArchive(destination, source.uuid, source.sha256, source.archive_info, owner))
+        apply_transfers(ctx, branch=branch)
         ctx.parent_hash = chain
         ctx.pending.clear()
+        ctx.archives.clear()
+        ctx.remember_metadata()
 
 
 def pending_file_for(mf: MappedFile, *, file_uuid: str, sha256: str) -> PendingFile:
@@ -371,47 +446,226 @@ async def upload_files_async(ctx: AsyncBuildContext, files: list[MappedFile]) ->
 
 
 async def stage_copy_async(ctx: AsyncBuildContext, sources: tuple[str, ...], dest: str, chown: str, chmod: str) -> None:
-    sub_sources = tuple(ctx.substitute(s) for s in sources)
-    sub_dest = ctx.substitute(dest)
-    sub_chown = ctx.substitute(chown)
-    sub_chmod = ctx.substitute(chmod)
-
-    if not posixpath.isabs(sub_dest):
-        sub_dest = posixpath.normpath(posixpath.join(ctx.workdir or "/", sub_dest))
-
-    uid, gid = parse_chown(sub_chown)
-    mode_override = parse_chmod(sub_chmod)
-
-    mapped = await asyncio.to_thread(
-        ctx.local.collect, sub_sources, sub_dest, uid=uid, gid=gid, mode_override=mode_override
-    )
-    if not mapped:
+    if ctx.pending or ctx.archives:
+        await ctx.execute_directive(MaterializeKeyword())
+    sources = tuple(ctx.substitute(source) for source in sources)
+    target = ctx.substitute(dest)
+    if not posixpath.isabs(target):
+        target = posixpath.join(await ctx.resolve_workdir(), target)
+    owner = parse_chown(ctx.substitute(chown)) if chown else None
+    mode = parse_chmod(ctx.substitute(chmod))
+    if ctx.local.uses_file_mapping():
+        await stage_mapped_files_async(ctx, sources, target, owner or (0, 0), mode)
         return
+    for source in sources:
+        path = local_source(ctx.local, source)
+        if next(ctx.local.archive_paths(path, follow_symlink=True), None) is None:
+            continue
+        if ctx.pending or ctx.archives:
+            await ctx.execute_directive(MaterializeKeyword())
+        directory = path.is_dir()
+        destination, name = await archive_destination_async(ctx, target, path.name, directory, len(sources) > 1)
+        if directory:
+            with ctx.create_archive_buffer() as buffer:
+                info = await run_file_io(partial(ctx.local.write_archive, source, buffer, mode_override=mode))
+                if info is not None:
+                    await stage_archive_async(ctx, buffer, info, destination, owner)
+        else:
+            destination = posixpath.join(destination, name or path.name)
+            uid, gid = owner or (0, 0)
+            mapped = MappedFile(str(path), destination, uid, gid, default_mode(path) if mode is None else mode)
+            file_uuid, sha256 = (await upload_files_async(ctx, [mapped]))[str(path)]
+            existing = await inspect_destination_async(ctx, destination, {})
+            ctx.pending.append(
+                replace(
+                    pending_file_for(mapped, file_uuid=file_uuid, sha256=sha256), replace_existing=existing is not None
+                )
+            )
 
+
+async def stage_mapped_files_async(
+    ctx: AsyncBuildContext, sources: tuple[str, ...], target: str, owner: tuple[int, int], mode: int | None
+) -> None:
+    mapped = await run_file_io(
+        partial(ctx.local.collect, sources, target, uid=owner[0], gid=owner[1], mode_override=mode)
+    )
     uploaded = await upload_files_async(ctx, mapped)
-    for mf in mapped:
-        file_uuid, sha256 = uploaded[mf.host_path]
-        ctx.pending.append(pending_file_for(mf, file_uuid=file_uuid, sha256=sha256))
+    for item in mapped:
+        file_uuid, sha256 = uploaded[item.host_path]
+        existing = await inspect_destination_async(ctx, item.instance_path, {})
+        ctx.pending.append(
+            replace(pending_file_for(item, file_uuid=file_uuid, sha256=sha256), replace_existing=existing is not None)
+        )
 
 
 async def copy_from_image_async(
     ctx: AsyncBuildContext, from_stage: str, sources: tuple[str, ...], dest: str, chown: str, chmod: str
 ) -> None:
+    if ctx.pending or ctx.archives:
+        await ctx.execute_directive(MaterializeKeyword())
     image = await resolve_stage_image_async(ctx, ctx.substitute(from_stage))
-    copy = resolve_image_copy(ctx, image, sources, dest, chown, chmod)
-    for path in copy.sources:
-        directive = CopyKeyword(from_stage=image, sources=(path,), dest=copy.dest, chown=copy.chown, chmod=copy.chmod)
-        chain = ctx.chain(directive.serialize())
+    target = ctx.substitute(dest)
+    if not posixpath.isabs(target):
+        target = posixpath.join(await ctx.resolve_workdir(), target)
+    owner = parse_chown(ctx.substitute(chown)) if chown else None
+    mode = parse_chmod(ctx.substitute(chmod))
+    for path in sources:
+        if ctx.pending or ctx.archives:
+            await ctx.execute_directive(MaterializeKeyword())
+        path = posixpath.normpath(posixpath.join("/", ctx.substitute(path)))
+        directive = CopyKeyword(
+            from_stage=image, sources=(path,), dest=target, chown=ctx.substitute(chown), chmod=ctx.substitute(chmod)
+        )
+        chain = ctx.chain(
+            directive.serialize() + " archive=normalized preserve_root=True preserve_env=True preserve_cwd=True"
+        )
         branch = f"layer:{chain}"
         if await ctx.try_cache_hit(branch) is not None:
             ctx.parent_hash = chain
-            ctx.pending.clear()
+            ctx.remember_metadata()
             continue
-        source = await export_source_async(ctx, image, path)
+        source = await export_source_async(ctx, image, path, mode_override=mode)
+        destination, name = await archive_destination_async(
+            ctx, target, posixpath.basename(path), source.is_dir, len(sources) > 1
+        )
         if not source.is_dir:
-            stage_image_file(ctx, source, path, copy)
+            resolved = replace(directive, dest=posixpath.join(destination, name or posixpath.basename(path)))
+            stage_image_file(ctx, source, path, resolved)
+            existing = await inspect_destination_async(ctx, resolved.dest, {})
+            ctx.pending[-1] = replace(ctx.pending[-1], replace_existing=existing is not None)
             continue
-        archive = UploadedArchive(source.uuid, posixpath.normpath(copy.dest))
-        await apply_copy_layer_async(ctx, archive, directory_overrides(source, copy), branch=branch)
+        if destination == "/":
+            with ctx.create_archive_buffer() as buffer:
+                prepared = await export_source_async(ctx, image, path, mode_override=mode, prepared=buffer)
+                if prepared.archive_info is None:
+                    raise ValueError("directory export has no archive metadata")
+                await stage_archive_async(ctx, buffer, prepared.archive_info, destination, owner)
+        else:
+            if source.archive_info is None:
+                raise ValueError("directory export has no archive metadata")
+            ctx.archives.append(StagedArchive(destination, source.uuid, source.sha256, source.archive_info, owner))
+        await apply_transfers_async(ctx, branch=branch)
         ctx.parent_hash = chain
         ctx.pending.clear()
+        ctx.archives.clear()
+        ctx.remember_metadata()
+
+
+def archive_destination(
+    ctx: BuildContext, dest: str, source_name: str, directory: bool, multiple: bool
+) -> tuple[str, str | None]:
+    destination_directory = dest.endswith(("/", "/.", "/..")) or multiple
+    dest, existing_directory = resolve_destination(ctx, dest)
+    if directory:
+        return dest, None
+    destination_directory = destination_directory or existing_directory
+    target = posixpath.join(dest, source_name) if destination_directory else dest
+    return posixpath.dirname(target) or "/", posixpath.basename(target)
+
+
+def resolve_destination(ctx: BuildContext, dest: str) -> tuple[str, bool]:
+    """Resolve image symlinks before processing subsequent parent components.
+
+    Returns:
+        The resolved absolute path and whether it identifies an existing directory.
+
+    Raises:
+        ValueError: A parent is not a directory or the symlink limit is exceeded.
+
+    """
+    listings: dict[str, dict[str, FileItem]] = {}
+    components = deque(dest.split("/"))
+    resolved: list[str] = []
+    entries: list[FileItem | None] = []
+    missing_depth: int | None = None
+    links = 0
+    while components:
+        component = components.popleft()
+        if not component or component == ".":
+            continue
+        if entries and entries[-1] is not None and not entries[-1].is_dir:
+            raise ValueError(f"COPY destination parent is not a directory: {dest}")
+        if component == "..":
+            if resolved:
+                resolved.pop()
+                entries.pop()
+            if missing_depth is not None and len(resolved) < missing_depth:
+                missing_depth = None
+            continue
+        path = "/" + "/".join((*resolved, component))
+        entry = inspect_destination(ctx, path, listings) if missing_depth is None else None
+        if entry is not None and entry.is_symlink:
+            links += 1
+            if links > MAX_DESTINATION_SYMLINKS:
+                raise ValueError(f"COPY destination has too many symlinks: {dest}")
+            if posixpath.isabs(entry.symlink_to):
+                resolved.clear()
+                entries.clear()
+                missing_depth = None
+            components.extendleft(reversed(entry.symlink_to.split("/")))
+            continue
+        resolved.append(component)
+        entries.append(entry)
+        if entry is None and missing_depth is None:
+            missing_depth = len(resolved)
+    return "/" + "/".join(resolved), not entries or (entries[-1] is not None and entries[-1].is_dir)
+
+
+async def archive_destination_async(
+    ctx: AsyncBuildContext, dest: str, source_name: str, directory: bool, multiple: bool
+) -> tuple[str, str | None]:
+    destination_directory = dest.endswith(("/", "/.", "/..")) or multiple
+    dest, existing_directory = await resolve_destination_async(ctx, dest)
+    if directory:
+        return dest, None
+    destination_directory = destination_directory or existing_directory
+    target = posixpath.join(dest, source_name) if destination_directory else dest
+    return posixpath.dirname(target) or "/", posixpath.basename(target)
+
+
+async def resolve_destination_async(ctx: AsyncBuildContext, dest: str) -> tuple[str, bool]:
+    """Resolve image symlinks before processing subsequent parent components.
+
+    Returns:
+        The resolved absolute path and whether it identifies an existing directory.
+
+    Raises:
+        ValueError: A parent is not a directory or the symlink limit is exceeded.
+
+    """
+    listings: dict[str, dict[str, FileItem]] = {}
+    components = deque(dest.split("/"))
+    resolved: list[str] = []
+    entries: list[FileItem | None] = []
+    missing_depth: int | None = None
+    links = 0
+    while components:
+        component = components.popleft()
+        if not component or component == ".":
+            continue
+        if entries and entries[-1] is not None and not entries[-1].is_dir:
+            raise ValueError(f"COPY destination parent is not a directory: {dest}")
+        if component == "..":
+            if resolved:
+                resolved.pop()
+                entries.pop()
+            if missing_depth is not None and len(resolved) < missing_depth:
+                missing_depth = None
+            continue
+        path = "/" + "/".join((*resolved, component))
+        entry = await inspect_destination_async(ctx, path, listings) if missing_depth is None else None
+        if entry is not None and entry.is_symlink:
+            links += 1
+            if links > MAX_DESTINATION_SYMLINKS:
+                raise ValueError(f"COPY destination has too many symlinks: {dest}")
+            if posixpath.isabs(entry.symlink_to):
+                resolved.clear()
+                entries.clear()
+                missing_depth = None
+            components.extendleft(reversed(entry.symlink_to.split("/")))
+            continue
+        resolved.append(component)
+        entries.append(entry)
+        if entry is None and missing_depth is None:
+            missing_depth = len(resolved)
+    return "/" + "/".join(resolved), not entries or (entries[-1] is not None and entries[-1].is_dir)

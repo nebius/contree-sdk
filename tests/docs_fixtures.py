@@ -34,6 +34,7 @@ class DocumentationAPI:
         for client in (self.sync, self.async_client):
             client.mock("resolve_image", "base-image")
             client.mock("check_image_archive", True)
+            client.mock("inspect_image_list", DirectoryList(path="/", files=[]))
             client.mock("check_file_exists", True)
             client.mock("ensure_file", FileResponse(uuid="uploaded-file", sha256="a" * 64, size=4))
             client.mock("cancel_operation", None)
@@ -169,6 +170,8 @@ def doc_stage_file(doc_api: DocumentationAPI, monkeypatch: pytest.MonkeyPatch) -
 
     from tests.unit.docker.copy_clients import source_item
 
+    doc_api.stage_copy = True
+
     def ensure_file(content: IO[bytes], **kwargs: object) -> FileResponse:
         data = content.read()
         sha256 = hashlib.sha256(data).hexdigest()
@@ -178,6 +181,7 @@ def doc_stage_file(doc_api: DocumentationAPI, monkeypatch: pytest.MonkeyPatch) -
         return ensure_file(content, **kwargs)
 
     for client in (doc_api.sync, doc_api.async_client):
+        client.mocks["inspect_image_list"].clear()
         client.mock("inspect_image_list", DirectoryList(path="/", files=[source_item("built.txt")]))
         client.mock("inspect_image_download_stream", [b"one\n"])
         client.mock("inspect_image_download_stream", [b"two\n"])

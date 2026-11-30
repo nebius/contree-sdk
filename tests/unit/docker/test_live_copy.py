@@ -1,15 +1,15 @@
-"""COPY uses a live VM, preserves archive bytes, and only caches completed layers."""
+"""COPY applies normalized archives through a live VM and caches only completed layers."""
 
 import asyncio
 import io
 import tarfile
 
 import pytest
-from contree_client.models import DirectoryList, FileResponse
+from contree_client.models import FileResponse
 
 from contree_sdk.docker import ContreeAsyncDockerBuilder, ContreeDockerBuilder
 from contree_sdk.exceptions import DockerBuildError
-from tests.unit.docker.copy_clients import CopyAsyncClient, CopyClient, source_item
+from tests.unit.docker.copy_clients import CopyAsyncClient, CopyClient, mock_image_listings, source_item
 
 
 def archive_bytes():
@@ -34,7 +34,7 @@ def live_copy(request, tmp_path, monkeypatch):
     client.mock("check_image_archive", True)
     client.mock("check_file_exists", True)
     client.mock("inspect_image_archive", [archive_bytes()])
-    client.mock("inspect_image_list", DirectoryList(path="/", files=[source_item("source", is_dir=True)]))
+    mock_image_listings(client, monkeypatch, {"/": [source_item("source", is_dir=True)]})
     client.mock("apply_instance_file", None)
     uploaded = []
 
@@ -58,21 +58,32 @@ async def build(builder, path, **kwargs):
     return await asyncio.to_thread(builder.build, path, **kwargs)
 
 
-async def test_tar_bytes_live_unpack_and_signal_before_commit(live_copy, tmp_path):
+async def test_normalized_tar_live_unpack_and_signal_before_commit(live_copy, tmp_path):
     client, builder, uploaded = live_copy
     notifications = []
     assert await build(builder, tmp_path, on_event=notifications.append) == "image-op-1"
-    assert uploaded == [archive_bytes()]
+    assert len(uploaded) == 1
+    with tarfile.open(fileobj=io.BytesIO(uploaded[0])) as archive:
+        members = archive.getmembers()
+        assert [member.name for member in members] == [".", "tool", "link"]
+        assert all((member.uid, member.gid, member.mtime) == (0, 0, 0) for member in members)
+        tool = archive.extractfile("tool")
+        assert tool is not None
+        assert tool.read() == b"data"
+        assert archive.getmember("link").linkname == "tool"
     spawn = client.calls_for("spawn_instance")[0]
-    assert spawn.args[0] == "sleep"
-    assert spawn.kwargs["args"] == ["infinity"]
+    assert spawn.args[0] == ""
+    assert spawn.kwargs["args"] == []
     assert spawn.kwargs["files"] is ...
     assert (spawn.kwargs["uid"], spawn.kwargs["gid"]) == (0, 0)
     unpack = client.calls_for("apply_instance_file")[0]
     assert unpack.args[:2] == ("op-1", "archive")
     assert unpack.args[2] == "/target"
     assert unpack.kwargs == {"unpack": True, "replace": True, "merge": True}
-    assert not client.calls_for("operation_subprocess_create")
+    commands = client.calls_for("operation_subprocess_create")
+    assert [(call.args[1], call.kwargs["args"]) for call in commands] == [
+        ("chown", ["-h", "1234:2345", "/target/tool"])
+    ]
     assert client.calls_for("operation_subprocess_kill")[-1].args == ("op-1", 1)
     assert client.calls_for("operation_subprocess_kill")[-1].kwargs == {"signal": "SIGTERM"}
     assert len(client.calls_for("follow_operation_events")) == 1
@@ -152,12 +163,13 @@ async def test_user_workdir_overrides_and_pending_files(live_copy, tmp_path):
         "COPY --from=source --chown=12:34 --chmod=0700 /source result/\n"
     )
     await build(builder, tmp_path)
-    spawn = client.calls_for("spawn_instance")[0]
+    spawns = client.calls_for("spawn_instance")
+    spawn = spawns[1]
     assert "/pending" in spawn.kwargs["files"]
-    command = client.calls_for("operation_subprocess_create")[0].args[1]
-    assert "chown -h 12:34" in command
-    assert "chmod 700" in command
-    assert "/work/result" in command
+    assert spawns[-1].kwargs["files"] is ...
+    commands = client.calls_for("operation_subprocess_create")
+    assert [(call.args[1], call.kwargs["args"][:2]) for call in commands] == [("chown", ["-h", "12:34"])]
+    assert "/work/result" in commands[0].kwargs["args"]
     assert builder.ctx.user == "1000"
     assert not builder.ctx.pending
 
@@ -183,10 +195,9 @@ async def test_async_cancellation_cancels_vm_and_does_not_commit(live_copy, tmp_
 
 
 @pytest.mark.parametrize("overrides", [False, True])
-async def test_regular_file_uses_raw_attachment_and_file_spec(live_copy, tmp_path, overrides):
+async def test_regular_file_uses_raw_attachment_and_file_spec(live_copy, tmp_path, monkeypatch, overrides):
     client, builder, uploaded = live_copy
-    client.mocks["inspect_image_list"].clear()
-    client.mock("inspect_image_list", DirectoryList(path="/", files=[source_item("tool")]))
+    mock_image_listings(client, monkeypatch, {"/": [source_item("tool")]})
     client.mock("inspect_image_download_stream", [b"binary\x00data"])
     flags = "--chown=12:34 --chmod=0700 " if overrides else ""
     (tmp_path / "Dockerfile").write_text(f"FROM base\nCOPY --from=source {flags}/tool /renamed\n")
@@ -209,11 +220,14 @@ async def test_overrides_run_after_unpack_before_stop_and_only_touch_archive_ent
     client, builder, _ = live_copy
     (tmp_path / "Dockerfile").write_text("FROM base\nCOPY --from=source --chmod=0700 --chown=12:34 /source /target\n")
     await build(builder, tmp_path)
-    command = client.calls_for("operation_subprocess_create")[0].args[1]
-    assert "chmod 700 /target/tool" in command
-    assert "chown -h 12:34 /target/link" in command
-    assert "chmod 700 /target/link" not in command
-    assert " -R " not in command
+    commands = client.calls_for("operation_subprocess_create")
+    assert [(call.args[1], call.kwargs["args"]) for call in commands] == [
+        ("chown", ["-h", "12:34", "/target/link", "/target/tool", "/target"])
+    ]
+    assert all(call.kwargs["shell"] is False for call in commands)
+    with tarfile.open(fileobj=io.BytesIO(live_copy[2][0])) as archive:
+        assert archive.getmember("tool").mode == 0o700
+        assert archive.getmember("link").mode == 0o644
     calls = [call.operation for call in client.calls]
     assert calls.index("apply_instance_file") < calls.index("operation_subprocess_create")
     assert calls.index("operation_subprocess_create") < calls.index("operation_subprocess_kill")
@@ -221,31 +235,41 @@ async def test_overrides_run_after_unpack_before_stop_and_only_touch_archive_ent
 
 
 @pytest.mark.parametrize("directory_first", [False, True])
-async def test_mixed_sources_keep_copy_order(live_copy, tmp_path, directory_first):
+async def test_mixed_sources_keep_copy_order(live_copy, tmp_path, monkeypatch, directory_first):
     client, builder, _ = live_copy
-    client.mocks["inspect_image_list"].clear()
-    client.mock(
-        "inspect_image_list", DirectoryList(path="/", files=[source_item("source", is_dir=True), source_item("tool")])
+    mock_image_listings(
+        client,
+        monkeypatch,
+        {
+            ("base", "/"): [source_item("source", is_dir=True), source_item("tool")],
+            ("image-op-1", "/"): [source_item("target", is_dir=True, uid=0, gid=0, mode=0o710)],
+            ("image-op-1", "/target"): [source_item("tool")],
+        },
     )
     client.mock("inspect_image_download_stream", [b"last"])
     sources = "/source /tool" if directory_first else "/tool /source"
     (tmp_path / "Dockerfile").write_text(f"FROM base\nCOPY --from=source {sources} /target/\n")
     await build(builder, tmp_path)
     spawns = client.calls_for("spawn_instance")
-    assert len(spawns) == (2 if directory_first else 1)
-    assert "/target/tool" in spawns[-1].kwargs["files"]
+    assert len(spawns) == 2
+    assert spawns[1].args[1] == "image-op-1"
     if directory_first:
         assert spawns[0].kwargs["files"] is ...
+        assert spawns[1].kwargs["files"] is ...
+        replacement = client.calls_for("apply_instance_file")[-1]
+        assert replacement.args[2] == "/target/tool"
+        assert replacement.kwargs == {"unpack": False, "replace": True}
+    else:
+        assert "/target/tool" in spawns[0].kwargs["files"]
     assert client.calls_for("apply_instance_file")[0].args[2] == "/target"
 
 
-async def test_symlink_file_source_uses_target_bytes_and_metadata(live_copy, tmp_path):
+async def test_symlink_file_source_uses_target_bytes_and_metadata(live_copy, tmp_path, monkeypatch):
     from dataclasses import replace
 
     client, builder, uploaded = live_copy
-    client.mocks["inspect_image_list"].clear()
     link = replace(source_item("link"), is_regular=False, is_symlink=True, symlink_to="tool", mode=0o777)
-    client.mock("inspect_image_list", DirectoryList(path="/", files=[link, source_item("tool", mode=0o751)]))
+    mock_image_listings(client, monkeypatch, {"/": [link, source_item("tool", mode=0o751)]})
     client.mock("inspect_image_download_stream", [b"data"])
     (tmp_path / "Dockerfile").write_text("FROM base\nCOPY --from=source /link /result/\n")
     await build(builder, tmp_path)

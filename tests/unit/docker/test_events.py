@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
-from contree_client.models import EventDataStream, FileResponse, OperationStatus
+from contree_client.models import DirectoryList, EventDataStream, FileResponse, OperationStatus
 from contree_client.testing import ContreeAsyncClient, ContreeClient
 
 from contree_sdk.docker import ContreeAsyncDockerBuilder, ContreeDockerBuilder
@@ -22,6 +22,7 @@ def build_case(request, tmp_path):
     client = ContreeAsyncClient() if request.param else ContreeClient()
     client.mock("resolve_image", "base-image")
     client.mock("check_image_archive", True)
+    client.mock("inspect_image_list", DirectoryList(path="/", files=[]))
     client.mock("cancel_operation", None)
     builder = (
         ContreeAsyncDockerBuilder(client) if isinstance(client, ContreeAsyncClient) else ContreeDockerBuilder(client)
@@ -162,7 +163,7 @@ async def test_file_finalization_and_stage_sealing_have_distinct_steps(build_cas
     starts = [item.step for item in events if item.type == "step_started"]
     synthetic = [step for step in starts if step.index is None]
     assert len(synthetic) == 1
-    assert synthetic[0].keyword == "RUN :"
+    assert synthetic[0].keyword == "MATERIALIZE"
     assert synthetic[0].parent_id == (2 if suffix else None)
     assert [step.id for step in starts] == list(range(len(starts)))
     assert len(summaries) == (3 if suffix else 2)
@@ -326,7 +327,7 @@ async def test_synthetic_step_failure_has_its_own_identity(build_case, tmp_path,
         await build(builder, tmp_path, on_event=events.append)
     failures = [item for item in events if item.type == "step_failed"]
     assert len(failures) == (2 if suffix else 1)
-    assert failures[0].step.keyword == "RUN :"
+    assert failures[0].step.keyword == "MATERIALIZE"
     assert failures[0].step.index is None
     assert failures[0].operation_uuid == "op-1"
     assert all(item.error is caught.value for item in failures)
