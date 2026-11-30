@@ -8,14 +8,14 @@ import posixpath
 import stat
 import tarfile
 import tempfile
-from collections.abc import Iterator
 from dataclasses import dataclass
-from itertools import chain
 from pathlib import Path
 from typing import IO
 
-from .dockerignore import may_include_descendants
-from .local_context import LocalContext, matches_default_excludes
+from contree_sdk.store import JSONValue
+
+
+MAX_ARCHIVE_ENTRIES = 10_000
 
 
 class ArchiveBuffer(tempfile.SpooledTemporaryFile[bytes]):
@@ -54,6 +54,64 @@ class ArchiveInfo:
     entries: tuple[ArchiveEntry, ...]
 
 
+@dataclass(frozen=True)
+class StagedArchive:
+    """Borrow a remote upload reference and keep restoration metadata in process memory."""
+
+    path: str
+    file_uuid: str
+    sha256: str
+    info: ArchiveInfo
+    owner: tuple[int, int] | None = None
+    preserve_root: bool = True
+
+    def validate(self) -> None:
+        validate_archive_entries(self.info)
+
+    def cache_repr(self) -> dict[str, JSONValue]:
+        self.validate()
+        return {
+            "archive": self.sha256,
+            "path": self.path,
+            "owner": list(self.owner) if self.owner is not None else None,
+            "preserve_root": self.preserve_root,
+            "metadata": [
+                [entry.path, entry.uid, entry.gid, entry.mode, entry.is_symlink, entry.is_directory]
+                for entry in self.info.entries
+            ],
+        }
+
+
+@dataclass(frozen=True)
+class StagedLink:
+    """Keep one deferred remote link operation in process memory until materialization."""
+
+    path: str
+    target: str
+    symbolic: bool
+    uid: int
+    gid: int
+    mode: int = 0
+
+    def cache_repr(self) -> dict[str, JSONValue]:
+        return {
+            "link": self.path,
+            "target": self.target,
+            "symbolic": self.symbolic,
+            "uid": self.uid,
+            "gid": self.gid,
+            "mode": self.mode,
+        }
+
+
+def validate_archive_entries(info: ArchiveInfo) -> None:
+    if len(info.entries) > MAX_ARCHIVE_ENTRIES:
+        raise ValueError(
+            f"COPY archive has {len(info.entries)} entries; the guest limit is "
+            f"{MAX_ARCHIVE_ENTRIES}, including the directory root header"
+        )
+
+
 def canonical_member(member: tarfile.TarInfo, mode_override: int | None) -> tuple[tarfile.TarInfo, ArchiveEntry]:
     """Keep restoration metadata separately from the runtime archive format.
 
@@ -73,105 +131,6 @@ def canonical_member(member: tarfile.TarInfo, mode_override: int | None) -> tupl
     member.mtime = 0
     member.pax_headers = {}
     return member, entry
-
-
-def local_source(local: LocalContext, source: str) -> Path:
-    """Validate an explicit source's target and retain its requested basename.
-
-    Returns:
-        The absolute lexical path inside the local context.
-
-    Raises:
-        ValueError: The lexical path or resolved target escapes the context.
-
-    """
-    path = Path(os.path.abspath(local.root / source))  # noqa: PTH100 - preserve the source symlink basename
-    try:
-        path.relative_to(local.root)
-        path.resolve().relative_to(local.root)
-    except ValueError:
-        raise ValueError(f"COPY/ADD source escapes context: {source!r}") from None
-    return path
-
-
-def local_archive_paths(local: LocalContext, path: Path, *, follow_symlink: bool = False) -> Iterator[Path]:
-    """Retain excluded parents only when an included descendant needs them.
-
-    Yields:
-        Local paths in stable order, retaining required parent directories.
-
-    """
-    resolved = path.resolve() if follow_symlink else path.parent.resolve() / path.name
-    relative_paths = tuple(
-        candidate.relative_to(local.root).as_posix() for candidate in (path, resolved) if candidate != local.root
-    )
-    if any(matches_default_excludes(relative) for relative in relative_paths):
-        return
-    ignored = any(local.is_ignored(relative) for relative in relative_paths)
-    if ignored and any(not may_include_descendants(relative, local.dockerignore) for relative in relative_paths):
-        return
-    status = path.stat() if follow_symlink else path.lstat()
-    if not stat.S_ISDIR(status.st_mode):
-        if not ignored:
-            yield path
-        return
-    children = (included for child in sorted(path.iterdir()) for included in local.archive_paths(child))
-    if ignored:
-        first = next(children, None)
-        if first is None:
-            return
-        yield path
-        yield first
-    else:
-        yield path
-    yield from children
-
-
-def write_local_archive(
-    local: LocalContext,
-    source: str,
-    output: IO[bytes],
-    *,
-    mode_override: int | None = None,
-    name_override: str | None = None,
-) -> ArchiveInfo | None:
-    """Read the host context into a caller-owned seekable ``output`` stream.
-
-    Source files under ``local.root`` are needed only during this call. The
-    function retains metadata in process memory and does not create temporary
-    files or close ``output``. Pass ``io.BytesIO`` to avoid output files; see
-    the building-images guide. For a non-local source, supply its archive to
-    ``rewrite_image_archive(source=..., output=...)`` instead.
-
-    Returns:
-        Restoration metadata, or ``None`` when ignore rules exclude the source.
-
-    """
-    path = local_source(local, source)
-    selected = local.archive_paths(path, follow_symlink=True)
-    first = next(selected, None)
-    if first is None:
-        return None
-    source_stat = path.stat()
-    is_directory = stat.S_ISDIR(source_stat.st_mode)
-    name = archive_leaf_name(path.name, is_directory, name_override)
-    entries: list[ArchiveEntry] = []
-    hardlinks: dict[tuple[int, int], str] = {}
-    output.seek(0)
-    output.truncate()
-    with tarfile.open(fileobj=output, mode="w", format=tarfile.PAX_FORMAT) as archive:
-        for selected_path in chain((first,), selected):
-            write_local_entry(
-                archive,
-                selected_path,
-                selected_path.relative_to(path).as_posix() if is_directory else name,
-                mode_override,
-                entries,
-                hardlinks,
-                follow_symlink=selected_path == path,
-            )
-    output.seek(0)
-    return ArchiveInfo(is_directory, tuple(entries))
 
 
 def write_local_entry(

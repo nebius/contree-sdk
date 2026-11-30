@@ -8,14 +8,12 @@ from dataclasses import replace
 import pytest
 from contree_client.models import DirectoryList, FileResponse, OperationEvent
 
-from contree_sdk.docker.archive import ArchiveEntry, ArchiveInfo
+from contree_sdk.docker.archive import ArchiveEntry, ArchiveInfo, StagedArchive, StagedLink
 from contree_sdk.docker.context import AsyncBuildContext, BuildContext, PendingFile
 from contree_sdk.docker.kw_from import FromKeyword
 from contree_sdk.docker.local_context import LocalContext
 from contree_sdk.docker.transfer import (
     ArchiveUpload,
-    StagedArchive,
-    StagedLink,
     apply_transfers,
     apply_transfers_async,
     archive_parts,

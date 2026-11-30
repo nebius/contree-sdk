@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from contree_sdk.docker.archive import ArchiveBuffer, archive_is_directory, rewrite_image_archive, write_local_archive
-from contree_sdk.docker.local_context import LocalContext
+from contree_sdk.docker.archive import ArchiveBuffer, archive_is_directory, rewrite_image_archive
+from contree_sdk.docker.local_context import LocalContext, write_local_archive
 
 
 def members(buffer):

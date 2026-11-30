@@ -9,7 +9,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, ClassVar, cast
+from typing import IO, ClassVar, cast
 
 from contree_client.models import EventDataStream, InstanceResult
 from contree_client.types import ContreeAsyncClient, ContreeSyncClient
@@ -26,16 +26,13 @@ from contree_sdk.session.tree import entry_node
 from contree_sdk.store import AsyncStore, Node, SyncStore
 from contree_sdk.utils.models.file import UploadedFile, UploadFileSpec
 
+from .archive import ArchiveBuffer, StagedArchive, StagedLink
 from .events import BuildEvent, BuildEventType, BuildProgress
 from .interpolation import substitute
 from .local_context import LocalContext
 from .url_fetch import AsyncFetchResponse, FetchResponse
 from .url_fetch import http_fetch as default_http_fetch
 from .url_fetch import http_fetch_async as default_http_fetch_async
-
-
-if TYPE_CHECKING:
-    from .transfer import StagedArchive, StagedLink
 
 
 BUILD_TIMEOUT_DEFAULT = 600
@@ -269,8 +266,6 @@ class BuildContext:
             A new binary stream owned by the calling preparation scope.
 
         """
-        from .archive import ArchiveBuffer
-
         return ArchiveBuffer(max_size=8 * 1024 * 1024)
 
     def metadata_changed(self) -> bool:
@@ -550,8 +545,6 @@ class AsyncBuildContext:
             A new binary stream owned by the calling preparation scope.
 
         """
-        from .archive import ArchiveBuffer
-
         return ArchiveBuffer(max_size=8 * 1024 * 1024)
 
     def metadata_changed(self) -> bool:

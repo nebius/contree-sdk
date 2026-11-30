@@ -12,16 +12,16 @@ import fnmatch
 import hashlib
 import os
 import posixpath
+import stat
+import tarfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
-from typing import IO, TYPE_CHECKING
+from typing import IO
 
-from .dockerignore import DockerignoreRule, is_ignored, parse_dockerignore
-
-
-if TYPE_CHECKING:
-    from .archive import ArchiveInfo
+from .archive import ArchiveEntry, ArchiveInfo, archive_leaf_name, write_local_entry
+from .dockerignore import DockerignoreRule, is_ignored, may_include_descendants, parse_dockerignore
 
 
 DEFAULT_FILE_EXCLUDES = (
@@ -89,13 +89,34 @@ class LocalContext:
     def archive_paths(self, path: Path, *, follow_symlink: bool = False) -> Iterator[Path]:
         """Select host paths while preserving links and Dockerignore exceptions.
 
-        Returns:
-            A lazy iterator over this context's host files, with no retained handles.
+        Yields:
+            Selected host paths in stable order, with no retained handles.
 
         """
-        from .archive import local_archive_paths
-
-        return local_archive_paths(self, path, follow_symlink=follow_symlink)
+        resolved = path.resolve() if follow_symlink else path.parent.resolve() / path.name
+        relative_paths = tuple(
+            candidate.relative_to(self.root).as_posix() for candidate in (path, resolved) if candidate != self.root
+        )
+        if any(matches_default_excludes(relative) for relative in relative_paths):
+            return
+        ignored = any(self.is_ignored(relative) for relative in relative_paths)
+        if ignored and any(not may_include_descendants(relative, self.dockerignore) for relative in relative_paths):
+            return
+        status = path.stat() if follow_symlink else path.lstat()
+        if not stat.S_ISDIR(status.st_mode):
+            if not ignored:
+                yield path
+            return
+        children = (included for child in sorted(path.iterdir()) for included in self.archive_paths(child))
+        if ignored:
+            first = next(children, None)
+            if first is None:
+                return
+            yield path
+            yield first
+        else:
+            yield path
+        yield from children
 
     def write_archive(self, source: str, output: IO[bytes], *, mode_override: int | None = None) -> ArchiveInfo | None:
         """Write selected host files to a caller-owned seekable binary stream.
@@ -104,8 +125,6 @@ class LocalContext:
             Process-memory metadata, or None when the source is excluded.
 
         """
-        from .archive import write_local_archive
-
         return write_local_archive(self, source, output, mode_override=mode_override)
 
     def collect(
@@ -166,6 +185,72 @@ class LocalContext:
                 mode = mode_override if mode_override is not None else default_mode(full_path)
                 result.append(MappedFile(host_path=full, instance_path=instance_path, uid=uid, gid=gid, mode=mode))
         return result
+
+
+def local_source(local: LocalContext, source: str) -> Path:
+    """Validate an explicit source's target and retain its requested basename.
+
+    Returns:
+        The absolute lexical path inside the local context.
+
+    Raises:
+        ValueError: The lexical path or resolved target escapes the context.
+
+    """
+    path = Path(os.path.abspath(local.root / source))  # noqa: PTH100 - preserve the source symlink basename
+    try:
+        path.relative_to(local.root)
+        path.resolve().relative_to(local.root)
+    except ValueError:
+        raise ValueError(f"COPY/ADD source escapes context: {source!r}") from None
+    return path
+
+
+def write_local_archive(
+    local: LocalContext,
+    source: str,
+    output: IO[bytes],
+    *,
+    mode_override: int | None = None,
+    name_override: str | None = None,
+) -> ArchiveInfo | None:
+    """Read the host context into a caller-owned seekable ``output`` stream.
+
+    Source files under ``local.root`` are needed only during this call. The
+    function retains metadata in process memory and does not create temporary
+    files or close ``output``. Pass ``io.BytesIO`` to avoid output files; see
+    the building-images guide. For a non-local source, supply its archive to
+    ``rewrite_image_archive(source=..., output=...)`` instead.
+
+    Returns:
+        Restoration metadata, or ``None`` when ignore rules exclude the source.
+
+    """
+    path = local_source(local, source)
+    selected = local.archive_paths(path, follow_symlink=True)
+    first = next(selected, None)
+    if first is None:
+        return None
+    source_stat = path.stat()
+    is_directory = stat.S_ISDIR(source_stat.st_mode)
+    name = archive_leaf_name(path.name, is_directory, name_override)
+    entries: list[ArchiveEntry] = []
+    hardlinks: dict[tuple[int, int], str] = {}
+    output.seek(0)
+    output.truncate()
+    with tarfile.open(fileobj=output, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        for selected_path in chain((first,), selected):
+            write_local_entry(
+                archive,
+                selected_path,
+                selected_path.relative_to(path).as_posix() if is_directory else name,
+                mode_override,
+                entries,
+                hardlinks,
+                follow_symlink=selected_path == path,
+            )
+    output.seek(0)
+    return ArchiveInfo(is_directory, tuple(entries))
 
 
 def default_mode(path: Path) -> int:

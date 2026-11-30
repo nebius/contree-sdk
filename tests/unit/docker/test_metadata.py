@@ -7,7 +7,7 @@ from contree_client.exceptions import NotFoundError
 from contree_client.models import DirectoryList
 
 from contree_sdk.docker import ContreeAsyncDockerBuilder, ContreeDockerBuilder
-from contree_sdk.docker.archive import ArchiveEntry, ArchiveInfo
+from contree_sdk.docker.archive import ArchiveEntry, ArchiveInfo, StagedArchive
 from contree_sdk.docker.context import AsyncBuildContext, BuildRequest
 from contree_sdk.docker.kw_from import FromKeyword
 from contree_sdk.docker.metadata import (
@@ -17,7 +17,6 @@ from contree_sdk.docker.metadata import (
     restore_metadata,
     restore_metadata_async,
 )
-from contree_sdk.docker.transfer import StagedArchive
 from tests.unit.docker.copy_clients import CopyAsyncClient, CopyClient, source_item
 
 

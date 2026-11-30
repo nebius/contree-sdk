@@ -11,74 +11,36 @@ from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import IO
 
-from contree_client.models import EventDataStream, FileItem, InstanceResultState
+from contree_client.models import FileItem
 
 from contree_sdk.exceptions import DockerBuildError
 from contree_sdk.execution import RunRequest
-from contree_sdk.session.base import exit_code_of
 from contree_sdk.session.cleanup import owned_async_operation, owned_operation
 from contree_sdk.session.contracts import AsyncOperationContract, OperationContract
-from contree_sdk.store import JSONValue
 
-from .archive import ArchiveBuffer, ArchiveEntry, ArchiveInfo, rewrite_image_archive
+from .archive import (
+    ArchiveBuffer,
+    ArchiveEntry,
+    ArchiveInfo,
+    StagedArchive,
+    StagedLink,
+    rewrite_image_archive,
+    validate_archive_entries,
+)
 from .context import AsyncBuildContext, BuildContext, PendingFile, upload_file_spec_for
 from .copy_layer import remaining
-from .kw_run import check_success, require_session, require_session_async
-from .metadata import inspect_destination, inspect_destination_async, restore_metadata, restore_metadata_async
+from .kw_run import require_session, require_session_async
+from .metadata import (
+    inspect_destination,
+    inspect_destination_async,
+    restore_metadata,
+    restore_metadata_async,
+    run_metadata_command,
+    run_metadata_command_async,
+)
 
 
-MAX_ARCHIVE_ENTRIES = 10_000
 SPOOL_MAX_MEMORY = 8 * 1024 * 1024
-
-
-@dataclass(frozen=True)
-class StagedArchive:
-    """Borrow a remote upload reference and keep restoration metadata in process memory."""
-
-    path: str
-    file_uuid: str
-    sha256: str
-    info: ArchiveInfo
-    owner: tuple[int, int] | None = None
-    preserve_root: bool = True
-
-    def validate(self) -> None:
-        validate_archive_entries(self.info)
-
-    def cache_repr(self) -> dict[str, JSONValue]:
-        self.validate()
-        return {
-            "archive": self.sha256,
-            "path": self.path,
-            "owner": list(self.owner) if self.owner is not None else None,
-            "preserve_root": self.preserve_root,
-            "metadata": [
-                [entry.path, entry.uid, entry.gid, entry.mode, entry.is_symlink, entry.is_directory]
-                for entry in self.info.entries
-            ],
-        }
-
-
-@dataclass(frozen=True)
-class StagedLink:
-    """Keep one deferred remote link operation in process memory until materialization."""
-
-    path: str
-    target: str
-    symbolic: bool
-    uid: int
-    gid: int
-    mode: int = 0
-
-    def cache_repr(self) -> dict[str, JSONValue]:
-        return {
-            "link": self.path,
-            "target": self.target,
-            "symbolic": self.symbolic,
-            "uid": self.uid,
-            "gid": self.gid,
-            "mode": self.mode,
-        }
 
 
 @dataclass(frozen=True)
@@ -95,14 +57,6 @@ class ArchiveUpload:
 
 def default_archive_buffer() -> IO[bytes]:
     return ArchiveBuffer(max_size=SPOOL_MAX_MEMORY)
-
-
-def validate_archive_entries(info: ArchiveInfo) -> None:
-    if len(info.entries) > MAX_ARCHIVE_ENTRIES:
-        raise ValueError(
-            f"COPY archive has {len(info.entries)} entries; the guest limit is "
-            f"{MAX_ARCHIVE_ENTRIES}, including the directory root header"
-        )
 
 
 def archive_parts(
@@ -311,52 +265,6 @@ async def wait_ready_async(operation: AsyncOperationContract, deadline: float | 
         if close is not None:
             await close()
     raise DockerBuildError("COPY instance stopped before lifecycle readiness")
-
-
-def run_metadata_command(
-    ctx: BuildContext, operation: OperationContract, command: str, args: list[str], *, deadline: float | None = None
-) -> None:
-    if deadline is None:
-        deadline = time.monotonic() + ctx.timeout if ctx.timeout else None
-    remaining(deadline)
-    process = operation.run(command, args=args, shell=False, cwd="/", uid=0, gid=0)
-    for event in operation.events(spid=process.spid, timeout=remaining(deadline)):
-        if event.type in {"stdout", "stderr"} and isinstance(event.data, EventDataStream):
-            ctx.emit_event("stdout" if event.type == "stdout" else "stderr", data=event.data.as_bytes())
-        if event.type == "exit":
-            break
-    result = process.wait(timeout=remaining(deadline))
-    check_success(result, (command, *args), False)
-    if exit_code_of(result) is None:
-        raise DockerBuildError("COPY metadata command completed without an exit code")
-    if isinstance(result.state, InstanceResultState) and result.state.timed_out is True:
-        raise DockerBuildError("COPY metadata command timed out")
-
-
-async def run_metadata_command_async(
-    ctx: AsyncBuildContext,
-    operation: AsyncOperationContract,
-    command: str,
-    args: list[str],
-    *,
-    deadline: float | None = None,
-) -> None:
-    if deadline is None:
-        deadline = time.monotonic() + ctx.timeout if ctx.timeout else None
-    process = await asyncio.wait_for(
-        operation.run(command, args=args, shell=False, cwd="/", uid=0, gid=0), remaining(deadline)
-    )
-    async for event in operation.events(spid=process.spid, timeout=remaining(deadline)):
-        if event.type in {"stdout", "stderr"} and isinstance(event.data, EventDataStream):
-            await ctx.emit_event("stdout" if event.type == "stdout" else "stderr", data=event.data.as_bytes())
-        if event.type == "exit":
-            break
-    result = await process.wait(timeout=remaining(deadline))
-    check_success(result, (command, *args), False)
-    if exit_code_of(result) is None:
-        raise DockerBuildError("COPY metadata command completed without an exit code")
-    if isinstance(result.state, InstanceResultState) and result.state.timed_out is True:
-        raise DockerBuildError("COPY metadata command timed out")
 
 
 def replacement_commands(item: PendingFile, existing: FileItem | None) -> list[tuple[str, list[str]]]:

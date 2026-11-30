@@ -25,15 +25,15 @@ from contree_sdk.files import UploadFileSpec
 from contree_sdk.reuse import async_lookup_result, async_remember_result, lookup_result, remember_result
 from contree_sdk.upload_cache import async_upload_snapshot, upload_snapshot
 
-from .archive import local_source
+from .archive import StagedArchive
 from .context import AsyncBuildContext, BuildContext, PendingFile, resolve_stage_ref
 from .copy_source import CopySource, export_source, export_source_async
 from .keyword import DockerKeyword
 from .kw_from import resolve_or_import, resolve_or_import_async
 from .kw_run import MaterializeKeyword
-from .local_context import MappedFile, default_mode
+from .local_context import MappedFile, default_mode, local_source
 from .metadata import inspect_destination, inspect_destination_async
-from .transfer import StagedArchive, apply_transfers, apply_transfers_async, stage_archive, stage_archive_async
+from .transfer import apply_transfers, apply_transfers_async, stage_archive, stage_archive_async
 
 
 MAX_DESTINATION_SYMLINKS = 40

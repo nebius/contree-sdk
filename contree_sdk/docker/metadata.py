@@ -2,22 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import posixpath
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 from contree_client.exceptions import NotFoundError
-from contree_client.models import FileItem
+from contree_client.models import EventDataStream, FileItem, InstanceResultState
 
+from contree_sdk.exceptions import DockerBuildError
+from contree_sdk.session.base import exit_code_of
 from contree_sdk.session.contracts import AsyncOperationContract, OperationContract
 
-from .archive import ArchiveEntry
+from .archive import ArchiveEntry, StagedArchive
 from .context import AsyncBuildContext, BuildContext
-
-
-if TYPE_CHECKING:
-    from .transfer import StagedArchive
+from .copy_layer import remaining
+from .kw_run import check_success
 
 
 METADATA_BATCH_PATHS = 128
@@ -186,11 +187,55 @@ def metadata_commands(
             yield "chmod", [f"{mode:o}", *batch]
 
 
+def run_metadata_command(
+    ctx: BuildContext, operation: OperationContract, command: str, args: list[str], *, deadline: float | None = None
+) -> None:
+    if deadline is None:
+        deadline = time.monotonic() + ctx.timeout if ctx.timeout else None
+    remaining(deadline)
+    process = operation.run(command, args=args, shell=False, cwd="/", uid=0, gid=0)
+    for event in operation.events(spid=process.spid, timeout=remaining(deadline)):
+        if event.type in {"stdout", "stderr"} and isinstance(event.data, EventDataStream):
+            ctx.emit_event("stdout" if event.type == "stdout" else "stderr", data=event.data.as_bytes())
+        if event.type == "exit":
+            break
+    result = process.wait(timeout=remaining(deadline))
+    check_success(result, (command, *args), False)
+    if exit_code_of(result) is None:
+        raise DockerBuildError("COPY metadata command completed without an exit code")
+    if isinstance(result.state, InstanceResultState) and result.state.timed_out is True:
+        raise DockerBuildError("COPY metadata command timed out")
+
+
+async def run_metadata_command_async(
+    ctx: AsyncBuildContext,
+    operation: AsyncOperationContract,
+    command: str,
+    args: list[str],
+    *,
+    deadline: float | None = None,
+) -> None:
+    if deadline is None:
+        deadline = time.monotonic() + ctx.timeout if ctx.timeout else None
+    process = await asyncio.wait_for(
+        operation.run(command, args=args, shell=False, cwd="/", uid=0, gid=0), remaining(deadline)
+    )
+    async for event in operation.events(spid=process.spid, timeout=remaining(deadline)):
+        if event.type in {"stdout", "stderr"} and isinstance(event.data, EventDataStream):
+            await ctx.emit_event("stdout" if event.type == "stdout" else "stderr", data=event.data.as_bytes())
+        if event.type == "exit":
+            break
+    result = await process.wait(timeout=remaining(deadline))
+    check_success(result, (command, *args), False)
+    if exit_code_of(result) is None:
+        raise DockerBuildError("COPY metadata command completed without an exit code")
+    if isinstance(result.state, InstanceResultState) and result.state.timed_out is True:
+        raise DockerBuildError("COPY metadata command timed out")
+
+
 def restore_metadata(
     ctx: BuildContext, operation: OperationContract, archive: StagedArchive, *, deadline: float | None = None
 ) -> None:
-    from .transfer import run_metadata_command
-
     entries = metadata_paths(archive)
     listings: dict[str, dict[str, FileItem]] = {}
     states: dict[str, DirectoryState] = {}
@@ -209,8 +254,6 @@ async def restore_metadata_async(
     *,
     deadline: float | None = None,
 ) -> None:
-    from .transfer import run_metadata_command_async
-
     entries = metadata_paths(archive)
     listings: dict[str, dict[str, FileItem]] = {}
     states: dict[str, DirectoryState] = {}
