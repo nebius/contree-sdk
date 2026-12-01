@@ -194,13 +194,16 @@ async def test_env_values_use_the_state_before_the_instruction(configuration_cas
 
 
 @pytest.mark.parametrize("value", ['""', "$UNDEFINED"])
-async def test_empty_env_is_rejected_before_persistence(configuration_case, tmp_path, value):
+async def test_empty_env_is_sent_as_removal(configuration_case, tmp_path, value):
     client, builder = configuration_case
     (tmp_path / "Dockerfile").write_text(f"FROM base\nENV EMPTY={value}\n")
 
-    with pytest.raises(DockerBuildError, match="empty"):
-        await build(builder, tmp_path)
-    assert not client.calls_for("spawn_instance")
+    queue_operation(client, 1)
+
+    assert await build(builder, tmp_path) == "image-1"
+    (request,) = client.calls_for("spawn_instance")
+    assert request.kwargs["env"] == {"EMPTY": ""}
+    assert request.kwargs["preserve_env"] is True
 
 
 async def test_old_run_cache_without_image_defaults_is_not_reused(configuration_case, tmp_path):
@@ -265,10 +268,17 @@ async def test_custom_metadata_command_and_directory_probe(configuration_case, t
     client, builder = configuration_case
     (tmp_path / "Dockerfile").write_text("FROM base\nWORKDIR child\n")
     queue_operation(client, 1)
+    queue_operation(client, 2)
 
     class CustomMaterialize(MaterializeKeyword):
         def build_request(self, ctx):
             return replace(super().build_request(ctx), shell=None, command="/save-defaults")
+
+    class OtherMaterialize(MaterializeKeyword):
+        def build_request(self, ctx):
+            return replace(super().build_request(ctx), shell=None, command="/other-save-defaults")
+
+    materializer = CustomMaterialize
 
     class Context(BuildContext):
         def resolve_workdir(self):
@@ -283,7 +293,7 @@ async def test_custom_metadata_command_and_directory_probe(configuration_case, t
 
         def execute_directive(self, directive, context):
             if isinstance(directive, MaterializeKeyword):
-                directive = CustomMaterialize()
+                directive = materializer()
             super().execute_directive(directive, context)
 
     class AsyncBuilder(ContreeAsyncDockerBuilder):
@@ -291,7 +301,7 @@ async def test_custom_metadata_command_and_directory_probe(configuration_case, t
 
         async def execute_directive(self, directive, context):
             if isinstance(directive, MaterializeKeyword):
-                directive = CustomMaterialize()
+                directive = materializer()
             await super().execute_directive(directive, context)
 
     selected = AsyncBuilder(client) if isinstance(client, ContreeAsyncClient) else Builder(client)
@@ -301,6 +311,14 @@ async def test_custom_metadata_command_and_directory_probe(configuration_case, t
     assert call.kwargs["shell"] is False
     assert call.kwargs["cwd"] == "/injected/child"
     assert call.kwargs["preserve_cwd"] is True
+
+    materializer = OtherMaterialize
+    assert await build(selected, tmp_path) == "image-2"
+    assert await build(selected, tmp_path) == "image-2"
+    assert [call.args[0] for call in client.calls_for("spawn_instance")] == [
+        "/save-defaults",
+        "/other-save-defaults",
+    ]
 
 
 @pytest.mark.parametrize("instruction", ["COPY", "ADD"])

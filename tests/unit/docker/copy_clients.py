@@ -26,19 +26,17 @@ def lifecycle_event(cwd: object = "/") -> OperationEvent:
     })
 
 
-def mock_copy_completion(client: ContreeClient | ContreeAsyncClient, response: OperationResponse) -> None:
-    client.mock(
-        "follow_operation_events",
-        [
-            event("spawn"),
-            lifecycle_event(),
-            *subprocess_events(2, InstanceResult(state=InstanceResultState(exit_code=0))),
-            event("completion"),
-        ],
-    )
+def mock_copy_completion(
+    client: ContreeClient | ContreeAsyncClient, response: OperationResponse, *, subprocess_count: int = 1
+) -> None:
+    events = [event("spawn"), lifecycle_event()]
+    for spid in range(2, 2 + subprocess_count):
+        events.extend(subprocess_events(spid, InstanceResult(state=InstanceResultState(exit_code=0))))
+        client.mock("operation_subprocess_create", spid)
+    events.append(event("completion"))
+    client.mock("follow_operation_events", events)
     client.mock("get_operation_status", response)
     client.mock("apply_instance_file", None)
-    client.mock("operation_subprocess_create", 2)
     client.mock("operation_subprocess_kill", None)
 
 

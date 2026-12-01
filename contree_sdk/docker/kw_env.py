@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import ClassVar
 
-from contree_sdk.exceptions import DockerBuildError
-
 from .context import AsyncBuildContext, BuildContext
 from .keyword import DockerKeyword, parse_keyval_pairs
 
@@ -31,13 +29,7 @@ class EnvKeyword(DockerKeyword):
         return "ENV " + " ".join(f"{key}={value}" for key, value in self.pairs)
 
     def execute(self, ctx: BuildContext) -> None:
-        values = {key: ctx.substitute(value) for key, value in self.pairs}
-        if any(not value for value in values.values()):
-            raise DockerBuildError("empty ENV values cannot be preserved by the ConTree API")
-        ctx.env.update(values)
+        ctx.env.update({key: ctx.substitute(value) for key, value in self.pairs})
 
     async def execute_async(self, ctx: AsyncBuildContext) -> None:
-        values = {key: ctx.substitute(value) for key, value in self.pairs}
-        if any(not value for value in values.values()):
-            raise DockerBuildError("empty ENV values cannot be preserved by the ConTree API")
-        ctx.env.update(values)
+        ctx.env.update({key: ctx.substitute(value) for key, value in self.pairs})

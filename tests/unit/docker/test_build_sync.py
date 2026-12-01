@@ -1,4 +1,5 @@
 import io
+import stat
 import tarfile
 
 import pytest
@@ -196,7 +197,8 @@ class TestCopy:
         call = client.calls_for("spawn_instance")[0]
         files = call.kwargs["files"]
         assert files["/app.py"].uuid == "file-uuid-1"
-        assert files["/app.py"].mode == "0644"
+        expected_mode = stat.S_IMODE((tmp_path / "app.py").stat().st_mode)
+        assert files["/app.py"].mode == f"{expected_mode:04o}"
 
     def test_chown_chmod(self, tmp_path, client: ContreeClient):
         (tmp_path / "app.sh").write_text("echo hi\n")

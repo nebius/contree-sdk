@@ -13,6 +13,7 @@ import asyncio
 import json
 import posixpath
 import shlex
+import stat
 from collections import deque
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -31,7 +32,7 @@ from .copy_source import CopySource, export_source, export_source_async
 from .keyword import DockerKeyword
 from .kw_from import resolve_or_import, resolve_or_import_async
 from .kw_run import MaterializeKeyword
-from .local_context import MappedFile, default_mode, local_source
+from .local_context import MappedFile, local_source
 from .metadata import inspect_destination, inspect_destination_async
 from .transfer import apply_transfers, apply_transfers_async, stage_archive, stage_archive_async
 
@@ -228,7 +229,10 @@ def stage_copy(ctx: BuildContext, sources: tuple[str, ...], dest: str, chown: st
             continue
         if ctx.pending or ctx.archives:
             ctx.execute_directive(MaterializeKeyword())
-        directory = path.is_dir()
+        source_mode = path.stat().st_mode
+        directory = stat.S_ISDIR(source_mode)
+        if not directory and not stat.S_ISREG(source_mode):
+            raise ValueError(f"COPY/ADD source has unsupported file type: {path}")
         destination, name = archive_destination(ctx, target, path.name, directory, len(sources) > 1)
         if directory:
             with ctx.create_archive_buffer() as buffer:
@@ -237,8 +241,9 @@ def stage_copy(ctx: BuildContext, sources: tuple[str, ...], dest: str, chown: st
                     stage_archive(ctx, buffer, info, destination, owner)
         else:
             destination = posixpath.join(destination, name or path.name)
-            uid, gid = owner or (0, 0)
-            mapped = MappedFile(str(path), destination, uid, gid, default_mode(path) if mode is None else mode)
+            mapped = MappedFile(
+                str(path), destination, *(owner or (0, 0)), mode=stat.S_IMODE(source_mode) if mode is None else mode
+            )
             file_uuid, sha256 = upload_files(ctx, [mapped])[str(path)]
             existing = inspect_destination(ctx, destination, {})
             ctx.pending.append(
@@ -341,7 +346,8 @@ def copy_from_image(
             from_stage=image, sources=(path,), dest=target, chown=ctx.substitute(chown), chmod=ctx.substitute(chmod)
         )
         chain = ctx.chain(
-            directive.serialize() + " archive=normalized preserve_root=True preserve_env=True preserve_cwd=True"
+            directive.serialize()
+            + " archive=normalized replacement=restore-metadata preserve_root=True preserve_env=True preserve_cwd=True"
         )
         branch = f"layer:{chain}"
         if ctx.try_cache_hit(branch) is not None:
@@ -463,7 +469,10 @@ async def stage_copy_async(ctx: AsyncBuildContext, sources: tuple[str, ...], des
             continue
         if ctx.pending or ctx.archives:
             await ctx.execute_directive(MaterializeKeyword())
-        directory = path.is_dir()
+        source_mode = path.stat().st_mode
+        directory = stat.S_ISDIR(source_mode)
+        if not directory and not stat.S_ISREG(source_mode):
+            raise ValueError(f"COPY/ADD source has unsupported file type: {path}")
         destination, name = await archive_destination_async(ctx, target, path.name, directory, len(sources) > 1)
         if directory:
             with ctx.create_archive_buffer() as buffer:
@@ -472,8 +481,9 @@ async def stage_copy_async(ctx: AsyncBuildContext, sources: tuple[str, ...], des
                     await stage_archive_async(ctx, buffer, info, destination, owner)
         else:
             destination = posixpath.join(destination, name or path.name)
-            uid, gid = owner or (0, 0)
-            mapped = MappedFile(str(path), destination, uid, gid, default_mode(path) if mode is None else mode)
+            mapped = MappedFile(
+                str(path), destination, *(owner or (0, 0)), mode=stat.S_IMODE(source_mode) if mode is None else mode
+            )
             file_uuid, sha256 = (await upload_files_async(ctx, [mapped]))[str(path)]
             existing = await inspect_destination_async(ctx, destination, {})
             ctx.pending.append(
@@ -517,7 +527,8 @@ async def copy_from_image_async(
             from_stage=image, sources=(path,), dest=target, chown=ctx.substitute(chown), chmod=ctx.substitute(chmod)
         )
         chain = ctx.chain(
-            directive.serialize() + " archive=normalized preserve_root=True preserve_env=True preserve_cwd=True"
+            directive.serialize()
+            + " archive=normalized replacement=restore-metadata preserve_root=True preserve_env=True preserve_cwd=True"
         )
         branch = f"layer:{chain}"
         if await ctx.try_cache_hit(branch) is not None:

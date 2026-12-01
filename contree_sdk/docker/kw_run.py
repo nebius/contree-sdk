@@ -119,6 +119,9 @@ class MaterializeKeyword(RunKeyword):
     live transfer path. See the building-images guide for resource lifetimes and
     replacement examples. The context and Session retain ownership of staging
     and execution; this directive borrows them.
+
+    The cache distinguishes directive classes. Override ``serialize`` to include
+    configuration or implementation changes that affect the result.
     """
 
     NAME: ClassVar[str] = "MATERIALIZE"
@@ -145,7 +148,7 @@ class MaterializeKeyword(RunKeyword):
         )
 
     def execute(self, ctx: BuildContext) -> None:
-        chain = ctx.chain(self.serialize())
+        chain = ctx.chain(f"{type(self).__module__}.{type(self).__qualname__} {self.serialize()}")
         branch = f"layer:{chain}"
         if ctx.try_cache_hit(branch) is None:
             if ctx.archives or any(item.replace_existing for item in ctx.pending):
@@ -161,7 +164,7 @@ class MaterializeKeyword(RunKeyword):
         ctx.remember_metadata()
 
     async def execute_async(self, ctx: AsyncBuildContext) -> None:
-        chain = ctx.chain(self.serialize())
+        chain = ctx.chain(f"{type(self).__module__}.{type(self).__qualname__} {self.serialize()}")
         branch = f"layer:{chain}"
         if await ctx.try_cache_hit(branch) is None:
             if ctx.archives or any(item.replace_existing for item in ctx.pending):

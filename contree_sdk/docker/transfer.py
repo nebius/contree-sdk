@@ -267,19 +267,12 @@ async def wait_ready_async(operation: AsyncOperationContract, deadline: float | 
     raise DockerBuildError("COPY instance stopped before lifecycle readiness")
 
 
-def replacement_commands(item: PendingFile, existing: FileItem | None) -> list[tuple[str, list[str]]]:
-    uid, gid, mode = (
-        (existing.uid, existing.gid, existing.mode & 0o7777)
-        if existing is not None and existing.is_regular
-        else (0, 0, 0o644)
+def replacement_commands(item: PendingFile) -> tuple[tuple[str, list[str]], ...]:
+    # The transfer can publish a new inode with different metadata.
+    return (
+        ("chown", ["-h", f"{item.uid}:{item.gid}", item.instance_path]),
+        ("chmod", [item.mode, item.instance_path]),
     )
-    commands = []
-    changed_owner = (item.uid, item.gid) != (uid, gid)
-    if changed_owner:
-        commands.append(("chown", ["-h", f"{item.uid}:{item.gid}", item.instance_path]))
-    if int(item.mode, 8) != mode or (changed_owner and mode & 0o6000):
-        commands.append(("chmod", [item.mode, item.instance_path]))
-    return commands
 
 
 def link_commands(link: StagedLink) -> list[tuple[str, list[str]]]:
@@ -318,7 +311,7 @@ def apply_transfers(ctx: BuildContext, *, branch: str) -> None:
             ctx.client.apply_instance_file(
                 operation.uuid, item.file_uuid, item.instance_path, unpack=False, replace=True
             )
-            for command, args in replacement_commands(item, inspect_destination(ctx, item.instance_path, listings)):
+            for command, args in replacement_commands(item):
                 run_metadata_command(ctx, operation, command, args, deadline=deadline)
         for archive in ctx.archives:
             if isinstance(archive, StagedLink):
@@ -368,8 +361,7 @@ async def apply_transfers_async(ctx: AsyncBuildContext, *, branch: str) -> None:
                 ),
                 remaining(deadline),
             )
-            existing = await inspect_destination_async(ctx, item.instance_path, listings)
-            for command, args in replacement_commands(item, existing):
+            for command, args in replacement_commands(item):
                 await run_metadata_command_async(ctx, operation, command, args, deadline=deadline)
         for archive in ctx.archives:
             if isinstance(archive, StagedLink):

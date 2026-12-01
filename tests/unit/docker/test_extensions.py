@@ -105,7 +105,7 @@ async def test_local_mapping_overrides_survive_build(tmp_path, monkeypatch, asyn
     listing = [source_item("mapped", mode=0o640, uid=41, gid=42)] if existing else []
     client.mock("inspect_image_list", DirectoryList(path="/", files=listing))
     client.mock("spawn_instance", spawn_response())
-    mock_copy_completion(client, operation_response())
+    mock_copy_completion(client, operation_response(), subprocess_count=2)
     monkeypatch.setattr(client, "ensure_file", receive_async if asynchronous else receive)
     if isinstance(client, ContreeAsyncClient):
         assert await MappingAsyncBuilder(client).build(tmp_path) == "img-uuid-1"
@@ -120,7 +120,9 @@ async def test_local_mapping_overrides_survive_build(tmp_path, monkeypatch, asyn
         assert len(applied) == 1
         assert applied[0].args[1:] == ("custom-file", "/mapped")
         assert applied[0].kwargs == {"unpack": False, "replace": True}
-        assert not client.calls_for("operation_subprocess_create")
+        owner, mode = client.calls_for("operation_subprocess_create")
+        assert owner.kwargs["args"] == ["-h", "41:42", "/mapped"]
+        assert mode.kwargs["args"] == ["0640", "/mapped"]
     else:
         files = client.calls_for("spawn_instance")[0].kwargs["files"]
         assert set(files) == {"/mapped"}

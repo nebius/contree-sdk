@@ -153,9 +153,9 @@ working directory, including the inherited image default; `WORKDIR /` selects th
 `FROM <stage>` inherits that stage's environment and working directory.
 
 `ARG` values remain available to build commands but are not saved as image defaults.
-Empty `ENV` values raise `DockerBuildError`: the ConTree API treats them as removal,
-not as an empty saved value. Interpolation uses declared build arguments and
-Dockerfile environment values; it does not load environment values from external base images.
+An empty `ENV` value removes the variable from the image environment when ConTree
+saves it. Interpolation uses declared build arguments and Dockerfile environment
+values. It does not load environment values from external base images.
 `USER` guides build commands but is not saved as a runtime default.
 Startup instructions are not reproduced.
 
@@ -169,6 +169,10 @@ local files are required by these steps. To replace metadata materialization,
 override `MaterializeKeyword.build_request`; to replace directory discovery,
 override `BuildContext.resolve_workdir` or `AsyncBuildContext.resolve_workdir`.
 The example below uses the existing builder injection points.
+
+ConTree saves environment variables added by Session request hooks when the
+request uses `preserve_env=True`. A build policy should add runtime-only
+variables only to requests with `preserve_env=False`.
 
 <!-- name: test_image_metadata_hooks; fixtures: doc_api, tmp_path -->
 
@@ -205,6 +209,10 @@ Supply `builder_type=ImageBuilder` to `sync_build_image` to use this implementat
 The async builder exposes the matching hooks; its `resolve_workdir` and
 `execute_directive` overrides are awaited.
 
+Materialization cache keys include the directive class. Override `serialize()`
+to include configuration or implementation changes that affect the result
+within that class.
+
 ## COPY archives and temporary storage
 
 Local directories and `COPY --from` directories use deterministic archives.
@@ -213,6 +221,8 @@ destination symlinks before subsequent `..` components and applies overlapping
 sources in order. Archive extraction into `/` is split into root files, child
 archives, and link operations. Each outgoing archive is limited to 10,000 entries,
 including its root header.
+Replacing an existing regular file through live transfer uses the image's
+`chown` and `chmod` commands to set its final owner and mode.
 
 Archive preparation uses process memory and temporary files on the SDK host.
 Each default buffer spills to a temporary file above 8 MiB and closes when its

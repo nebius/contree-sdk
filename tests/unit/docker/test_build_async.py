@@ -1,5 +1,6 @@
 import asyncio
 import io
+import stat
 import tarfile
 from collections.abc import AsyncIterator
 
@@ -218,7 +219,8 @@ class TestCopy:
         call = client.calls_for("spawn_instance")[0]
         files = call.kwargs["files"]
         assert files["/app.py"].uuid == "file-uuid-1"
-        assert files["/app.py"].mode == "0644"
+        expected_mode = stat.S_IMODE((tmp_path / "app.py").stat().st_mode)
+        assert files["/app.py"].mode == f"{expected_mode:04o}"
 
 
 class TestMultistage:
