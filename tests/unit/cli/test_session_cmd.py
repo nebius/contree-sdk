@@ -981,6 +981,52 @@ def test_resume_detached_operation(tmp_path, contree_client, capsys, exit_code, 
         assert resumed.current_image == "image-1"
 
 
+@pytest.mark.parametrize("move_branch", [False, True])
+def test_wait_recovers_interrupted_branch_updates(tmp_path, contree_client, monkeypatch, capsys, move_branch):
+    from tests.unit.session.factories import mock_completion, operation_response, spawn_response
+
+    database = tmp_path / "session.db"
+    with SessionStore(database, "user") as first:
+        root = first.set_image("initial")
+        saved = first.open_session(contree_client)
+        contree_client.mock("spawn_instance", spawn_response("detached-op"))
+        record = saved.spawn_detached("true")
+        detached = first.create_operation_branch(record.uuid, disposable=False, node_id=saved.tip_id)
+        mock_completion(contree_client, operation_response(operation_uuid=record.uuid, result_image_uuid="finished"))
+        SESSION_STORE.set(first)
+        FORMATTER.set(JSONFormatter())
+        advance = first.advance_branches
+
+        def interrupt(key, node, positions):
+            advance(key, node, positions[:1])
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(first, "advance_branches", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            cmd_wait(WaitArgs(op_ids=[]))
+        assert first.current_image == "initial"
+        assert not saved.get_operation(record.uuid).pending
+
+    with SessionStore(database, "user") as resumed:
+        SESSION_STORE.set(resumed)
+        if move_branch:
+            resumed.set_image("newer")
+        calls = len(contree_client.calls)
+        assert cmd_wait(WaitArgs(op_ids=[])) is None
+        assert len(contree_client.calls) == calls
+        assert json.loads(capsys.readouterr().out)["uuid"] == record.uuid
+        assert resumed.current_image == ("newer" if move_branch else "finished")
+        assert resumed.switch_branch(detached).image_uuid == "finished"
+
+        resumed.switch_branch("main")
+        resumed.navigate(root)
+        resumed.register_wait(record)
+        respond_listing(contree_client, [])
+        assert cmd_wait(WaitArgs(op_ids=[])) is None
+        assert resumed.current_image == "initial"
+        assert "No active operations" in capsys.readouterr().err
+
+
 def test_recover_root_and_unselected_history_after_interrupted_write(tmp_path, monkeypatch):
     database = tmp_path / "session.db"
     with SessionStore(database, "cli") as first:

@@ -602,8 +602,13 @@ def cmd_wait(args: WaitArgs) -> int | None:
     formatter = FORMATTER.get()
     formatter.configure(tail=("error",))
     saved = store.open_session(client) if not args.op_ids and store.session else None
-    records = {record.uuid: record for record in saved.list_operations()} if saved else {}
-    ids = list(args.op_ids) or list(records)
+    records = {}
+    if saved is not None:
+        records.update((record.uuid, record) for record in saved.list_operations())
+        for operation_id in store.pending_wait_ids(saved.session_id):
+            if operation_id not in records:
+                records[operation_id] = saved.get_operation(operation_id)
+    ids = list(args.op_ids) or sorted(records)
     if not ids:
         if saved is None:
             print("No active session. Run `contree use IMAGE` to start one.", file=sys.stderr)
@@ -623,6 +628,7 @@ def cmd_wait(args: WaitArgs) -> int | None:
     exit_status = 0
     for operation_id in ids:
         if saved is not None and operation_id in records:
+            store.register_wait(records[operation_id])
             saved.commit_policy = WaitCommitPolicy()
             try:
                 saved.wait_operation(operation_id)
@@ -630,11 +636,7 @@ def cmd_wait(args: WaitArgs) -> int | None:
                 if saved.get_operation(operation_id).pending:
                     raise
             record = saved.get_operation(operation_id)
-            if record.history_id:
-                store.advance(saved.session_id, record.branch, record.parent_id, record.history_id)
-                store.advance(
-                    saved.session_id, f"detached-{operation_id}", f"cli:detached-{operation_id}", record.history_id
-                )
+            store.finish_wait(record)
             op = decode_response(record).to_dict()
             title = record.title
         else:

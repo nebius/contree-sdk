@@ -20,6 +20,7 @@ from contree_sdk.cli.ui_state import ImageCache, add_shell_history, load_shell_h
 from contree_sdk.files import ClientFileTransfer
 from contree_sdk.scope import StoreScope
 from contree_sdk.session.models import HistoryEntry as SavedEntry
+from contree_sdk.session.records import OperationRecord
 from contree_sdk.session.sync import ContreeSession
 from contree_sdk.session.tree import entry_from_node, entry_node, order_entries
 from contree_sdk.store import SyncSQLiteStore, SyncStore
@@ -66,8 +67,9 @@ class SessionStore:
 
     The default SyncSQLiteStore stores history at db_path on the CLI machine.
     Pass a caller-owned SyncStore through backend to store history elsewhere.
-    The CLI keeps branch names, selected nodes, numeric references, environment
-    and shell history in a local SQLite database named db_path + ".cli".
+    The CLI keeps branch names, selected nodes, numeric references, environment,
+    shell history, and pending branch updates in a local SQLite database named
+    db_path + ".cli".
     Keep local files on persistent storage on the same machine. Replacing the
     history database loses local history. Replacing the .cli file loses the
     saved CLI selections and settings. Ephemeral storage cannot retain them.
@@ -93,6 +95,8 @@ class SessionStore:
                 "CREATE TABLE IF NOT EXISTS cli_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT,"
                 " node TEXT NOT NULL, UNIQUE(session,node));"
                 "CREATE TABLE IF NOT EXISTS cli_env (session TEXT, name TEXT, value TEXT, PRIMARY KEY(session,name));"
+                "CREATE TABLE IF NOT EXISTS cli_wait (session TEXT NOT NULL, operation TEXT NOT NULL,"
+                " applied INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session, operation));"
             )
             self.cache = ImageCache(self.connection)
             self.recover_selection(session_key)
@@ -170,12 +174,43 @@ class SessionStore:
 
     def advance(self, key: str, branch: str, expected: str, node: str) -> None:
         with self.write():
-            if self.selection(key) is None or self.backend.get_nodes(key, (node,))[0] is None:
+            self.advance_branches(key, node, ((branch, expected),))
+
+    def advance_branches(self, key: str, node: str, positions: tuple[tuple[str, str], ...]) -> None:
+        """Advance branches at their expected positions inside a CLI write transaction."""
+        if self.selection(key) is None or self.backend.get_nodes(key, (node,))[0] is None:
+            return
+        self.register(key, node)
+        self.connection.executemany(
+            "UPDATE cli_branch SET node=? WHERE session=? AND name=? AND node=?",
+            ((node, key, branch, expected) for branch, expected in positions),
+        )
+
+    def pending_wait_ids(self, key: str) -> list[str]:
+        rows = self.connection.execute("SELECT operation FROM cli_wait WHERE session=? AND applied=0", (key,))
+        return [row[0] for row in rows]
+
+    def register_wait(self, record: OperationRecord) -> None:
+        """Record the branch update before the SDK can finish the operation."""
+        with self.write():
+            if self.backend.get_nodes(record.session_id, (record.parent_id,))[0] is None:
                 return
-            self.register(key, node)
             self.connection.execute(
-                "UPDATE cli_branch SET node=? WHERE session=? AND name=? AND node=?", (node, key, branch, expected)
+                "INSERT OR IGNORE INTO cli_wait (session, operation) VALUES (?,?)", (record.session_id, record.uuid)
             )
+
+    def finish_wait(self, record: OperationRecord) -> None:
+        """Apply a completed operation to both CLI branches at most once."""
+        with self.write():
+            updated = self.connection.execute(
+                "UPDATE cli_wait SET applied=1 WHERE session=? AND operation=? AND applied=0",
+                (record.session_id, record.uuid),
+            )
+            if updated.rowcount and record.history_id is not None:
+                branch = f"detached-{record.uuid}"
+                self.advance_branches(
+                    record.session_id, record.history_id, ((record.branch, record.parent_id), (branch, f"cli:{branch}"))
+                )
 
     def register(self, key: str, node: str) -> int:
         row = self.connection.execute("SELECT id FROM cli_ref WHERE session=? AND node=?", (key, node)).fetchone()
@@ -236,6 +271,7 @@ class SessionStore:
         self.connection.execute("DELETE FROM cli_ref WHERE session=?", (key,))
         self.connection.execute("DELETE FROM cli_env WHERE session=?", (key,))
         self.connection.execute("DELETE FROM cli_shell_history WHERE session_key=?", (key,))
+        self.connection.execute("DELETE FROM cli_wait WHERE session=?", (key,))
 
     def set_image(
         self,

@@ -247,11 +247,12 @@ Signal handling:
   failure to deliver the first signal, cancels the whole operation.
 
 Detached mode (-d):
-  contree run -d -- long-running-task
+  UUID=$(contree -S demo -o json run -d -- long-running-task </dev/null | jq -r .uuid)
+  contree -S demo op wait "$UUID"
   contree ps                                  check status
   contree ps -a --status FAILED --since=1h    recent failures
   contree show UUID                           view result
-  contree session wait                        finish pending work in this session
+  contree -S demo session wait               # finish pending work in this session
   contree session wait UUID1 UUID2            poll only (NO branch advance)
 
   NOTE: status filtering uses --status, NOT -S. `-S` is the global session flag and only works BEFORE the subcommand. Also, the default `run -d` output is plain/table -- use `contree -o json run -d ...` to capture the UUID via `jq -r .uuid` reliably.
@@ -269,7 +270,6 @@ Operation references (UUID_OR_REF):
   Examples:
     contree -S <key> op show HEAD                latest op in this session
     contree -S <key> op show HEAD~ HEAD~2        last two ops
-    contree -S <key> op wait HEAD                wait on the latest detached run
     contree -S <key> kill @5                     cancel by absolute history id
     contree -S <key> session wait HEAD~1         poll the previous op
 

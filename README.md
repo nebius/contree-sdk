@@ -26,7 +26,7 @@ contree -S demo use tag:alpine:latest
 contree -S demo run -- uname -a
 ```
 
-The CLI starts a new session history for each profile. Use the same `-S`
+By default, each profile uses its own session history. Use the same `-S`
 name across commands to continue a session. Run `contree man` for the
 command reference.
 
@@ -38,7 +38,8 @@ The CLI stores SDK history and CLI selections in two local SQLite files.
 Use persistent storage on the same machine to resume CLI sessions. Ephemeral
 storage loses local history, branch names and the selected position.
 `CONTREE_SESSION_DB` selects the history file. The adjacent `.cli` file
-stores CLI selections and shell history.
+stores CLI selections and shell history. Profiles that use the same path
+share both files.
 
 To supply a custom `SyncStore` for SDK history, pass a session store factory
 to the CLI entry point. This example borrows a store from the application.

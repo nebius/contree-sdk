@@ -31,7 +31,7 @@ from contree_sdk.cli.commands.run import (
     stream_output,
 )
 from contree_sdk.cli.mapped_file import MappedFile
-from contree_sdk.cli.output import DefaultFormatter, JSONFormatter
+from contree_sdk.cli.output import CSVFormatter, DefaultFormatter, JSONFormatter, TableFormatter, TSVFormatter
 from contree_sdk.cli.session import SessionStore
 from tests.unit.cli.conftest import ContreeTestClient
 
@@ -272,6 +272,36 @@ class TestDetach:
         parsed = json.loads(capsys.readouterr().out)
         assert parsed["uuid"] == "op-1"
         assert parsed["status"] == "PENDING"
+
+    def test_detach_accepts_tabular_output(self, contree_client, session_store, capsys):
+        session_store.set_image(IMG_UUID, kind="test")
+        rc = _run_cmd(
+            contree_client,
+            _default_args(detach=True),
+            [_spawn_response()],
+            store=session_store,
+            formatter=CSVFormatter(),
+        )
+        assert rc is None
+        assert capsys.readouterr().out.splitlines() == ["uuid,status", "op-1,PENDING"]
+
+
+@pytest.mark.parametrize("formatter_type", [CSVFormatter, TSVFormatter, TableFormatter])
+def test_foreground_rejects_tabular_output_before_use(contree_client, session_store, capsys, formatter_type):
+    session_store.set_image(IMG_UUID, kind="test")
+    history = session_store.history_dag()
+    rc = _run_cmd(
+        contree_client,
+        _default_args(use="tag:latest"),
+        [tag_lookup(IMG_SOME), _spawn_response(), _op_response()],
+        store=session_store,
+        formatter=formatter_type(),
+    )
+    assert rc == 1
+    assert "Unsupported output format for foreground runs" in capsys.readouterr().err
+    assert call_ops(contree_client) == []
+    assert session_store.current_image == IMG_UUID
+    assert session_store.history_dag() == history
 
 
 # ── Poll loop ────────────────────────────────────────────────────────────
@@ -1296,8 +1326,8 @@ class TestExpandMappedFilesExtended:
         assert len(result) == 1
         assert result[0].host_path == str(f)
 
-    def test_skips_non_files_in_dir(self, tmp_path):
-        """Symlinks or special files are skipped."""
+    def test_includes_regular_file_in_dir(self, tmp_path):
+        """Expand a regular file under a mapped directory."""
         root = tmp_path / "d"
         root.mkdir()
         (root / "real.txt").write_text("ok")

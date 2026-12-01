@@ -394,11 +394,6 @@ def _display_operation(
         formatter.flush()
         return
 
-    if not isinstance(formatter, DefaultFormatter):
-        raise RuntimeError(
-            f"Unsupported formatter type: {type(formatter).__name__}, only json/json-pretty/default are supported"
-        )
-
     if live_streamed:
         # stdout/stderr already streamed live via SSE — nothing more to print.
         return
@@ -490,8 +485,12 @@ def stream_output(operation: OperationContract, formatter: OutputFormatter, forw
 
 
 def cmd_run(args: RunArgs) -> int | None:
-    client = CLIENT.get()
     formatter = FORMATTER.get()
+    if not (args.detach or formatter.STREAM or isinstance(formatter, DefaultFormatter)):
+        print(f"Unsupported output format for foreground runs ({type(formatter).__name__})", file=sys.stderr)
+        return 1
+
+    client = CLIENT.get()
     store = SESSION_STORE.get()
     if args.use:
         store.set_image(client.resolve_image(args.use), kind="use", title=args.use, client=client)
