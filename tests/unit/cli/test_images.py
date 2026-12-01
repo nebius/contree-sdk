@@ -22,7 +22,7 @@ from contree_sdk.cli.commands.images import (
 )
 from contree_sdk.cli.output import CSVFormatter, JSONFormatter, TableFormatter
 from contree_sdk.cli.types import parse_interval
-from tests.cli.conftest import ContreeTestClient
+from tests.unit.cli.conftest import ContreeTestClient
 
 
 def _run_cmd(tc: ContreeTestClient, images, *, formatter=None, **kwargs):

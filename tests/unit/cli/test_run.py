@@ -33,7 +33,7 @@ from contree_sdk.cli.commands.run import (
 from contree_sdk.cli.mapped_file import MappedFile
 from contree_sdk.cli.output import DefaultFormatter, JSONFormatter
 from contree_sdk.cli.session import SessionStore
-from tests.cli.conftest import ContreeTestClient
+from tests.unit.cli.conftest import ContreeTestClient
 
 
 IMG_UUID = "a1b2c3d4-5678-9abc-def0-111111111111"

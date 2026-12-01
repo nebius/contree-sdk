@@ -25,7 +25,7 @@ from contree_sdk.cli.commands.operation import (
 from contree_sdk.cli.config import Profile
 from contree_sdk.cli.output import CSVFormatter, DefaultFormatter, JSONFormatter
 from contree_sdk.cli.session import SessionStore
-from tests.cli.conftest import ContreeTestClient
+from tests.unit.cli.conftest import ContreeTestClient
 
 
 def make_op(

@@ -9,7 +9,7 @@ from contree_client.models import OperationResponse, decode_stream
 from contree_sdk.cli import FORMATTER, SESSION_STORE
 from contree_sdk.cli.commands.show import ShowArgs, cmd_show
 from contree_sdk.cli.output import CSVFormatter, DefaultFormatter, JSONFormatter, TableFormatter
-from tests.cli.conftest import ContreeTestClient
+from tests.unit.cli.conftest import ContreeTestClient
 
 
 def _run_cmd(tc: ContreeTestClient, op, *, formatter=None, store):

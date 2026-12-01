@@ -15,7 +15,7 @@ from contree_sdk.cli.output import DefaultFormatter, JSONFormatter, OutputFormat
 from contree_sdk.cli.shell.completer import ShellCompleter
 from contree_sdk.cli.shell.parser import build_shell_parser
 from contree_sdk.cli.shell.repl import ContreeShell, intercept_timeout, parse_duration
-from tests.cli.conftest import ContreeTestClient
+from tests.unit.cli.conftest import ContreeTestClient
 
 
 @pytest.fixture(autouse=True)

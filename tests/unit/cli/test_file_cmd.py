@@ -24,7 +24,7 @@ from contree_sdk.cli.output import JSONFormatter
 from contree_sdk.cli.session import SessionStore
 from contree_sdk.file_sources import SyncFileSources
 from contree_sdk.scope import StoreScope
-from tests.cli.conftest import ContreeTestClient
+from tests.unit.cli.conftest import ContreeTestClient
 
 
 def file_payload(uuid: str, *, sha256: str = "0" * 64, size: int = 1) -> dict:

@@ -11,7 +11,7 @@ from contree_sdk.cli.commands.grep import CaseLiteral, GrepArgs, cmd_grep, color
 from contree_sdk.cli.output import CSVFormatter, DefaultFormatter, JSONFormatter, TableFormatter
 from contree_sdk.cli.session import SessionStore
 from contree_sdk.cli.types import Colors
-from tests.cli.conftest import ContreeTestClient, make_grep_match, make_grep_result
+from tests.unit.cli.conftest import ContreeTestClient, make_grep_match, make_grep_result
 
 
 IMG_UUID = "a1b2c3d4-5678-9abc-def0-111111111111"

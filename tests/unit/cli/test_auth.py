@@ -26,7 +26,7 @@ from contree_sdk.cli.commands.auth import (
 )
 from contree_sdk.cli.config import AUTH_TYPE_IAM, AUTH_TYPE_JWT, Config, Profile
 from contree_sdk.cli.output import OutputFormatter
-from tests.cli.conftest import ContreeTestClient
+from tests.unit.cli.conftest import ContreeTestClient
 
 
 def _make_auth_args(**kwargs) -> AuthArgs:

@@ -7,7 +7,7 @@ from contree_client.models import OperationSummary
 
 from contree_sdk.cli import CLIENT
 from contree_sdk.cli.commands.operation import ACTIVE_STATUSES, CancelArgs, cmd_cancel
-from tests.cli.conftest import ContreeTestClient
+from tests.unit.cli.conftest import ContreeTestClient
 
 
 def _run_cmd(tc: ContreeTestClient, uuid):

@@ -9,7 +9,7 @@ from contree_client.models import Image
 from contree_sdk.cli import SESSION_STORE
 from contree_sdk.cli.commands.tag import TagArgs, cmd_tag
 from contree_sdk.cli.session import SessionStore
-from tests.cli.conftest import ContreeTestClient
+from tests.unit.cli.conftest import ContreeTestClient
 
 
 IMG_UUID = "a1b2c3d4-5678-9abc-def0-111111111111"

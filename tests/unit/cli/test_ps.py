@@ -12,7 +12,7 @@ from contree_sdk.cli.commands.operation import ListArgs as PsArgs
 from contree_sdk.cli.commands.operation import cmd_list as cmd_ps
 from contree_sdk.cli.output import CSVFormatter, JSONFormatter, TableFormatter
 from contree_sdk.cli.types import parse_interval
-from tests.cli.conftest import ContreeTestClient
+from tests.unit.cli.conftest import ContreeTestClient
 
 
 def _run_cmd(tc: ContreeTestClient, operations, *, formatter=None, **kwargs):

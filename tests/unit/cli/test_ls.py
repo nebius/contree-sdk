@@ -9,7 +9,7 @@ from contree_sdk.cli import FORMATTER, SESSION_STORE
 from contree_sdk.cli.commands.ls import LsArgs, cmd_ls
 from contree_sdk.cli.output import CSVFormatter, DefaultFormatter, JSONFormatter, TableFormatter
 from contree_sdk.cli.session import SessionStore
-from tests.cli.conftest import ContreeTestClient, make_file_item
+from tests.unit.cli.conftest import ContreeTestClient, make_file_item
 
 
 def _make_file(path: str = "/etc/hosts", **overrides: object) -> dict:

@@ -8,7 +8,7 @@ from contree_sdk.cli import FORMATTER, SESSION_STORE
 from contree_sdk.cli.commands.cat import CatArgs, cmd_cat
 from contree_sdk.cli.output import DefaultFormatter, JSONFormatter
 from contree_sdk.cli.session import SessionStore
-from tests.cli.conftest import ContreeTestClient
+from tests.unit.cli.conftest import ContreeTestClient
 
 
 def _run_cmd(

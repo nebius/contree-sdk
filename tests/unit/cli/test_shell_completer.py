@@ -11,7 +11,7 @@ from contree_sdk.cli.session import Session
 from contree_sdk.cli.shell.completer import ShellCompleter
 from contree_sdk.cli.shell.parser import build_shell_parser, get_command_names
 from contree_sdk.cli.ui_state import ImageCache
-from tests.cli.conftest import ContreeTestClient, make_file_item
+from tests.unit.cli.conftest import ContreeTestClient, make_file_item
 
 
 def _make_completer(**kwargs) -> ShellCompleter:
