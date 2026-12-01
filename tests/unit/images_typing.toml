@@ -10,7 +10,7 @@ from contree_sdk.docker import ContreeDockerBuilder, ContreeAsyncDockerBuilder
 name = "sync_helpers_return_image_uuid"
 code = '''
 client = ContreeClient()
-assert_type(sync_import_image("alpine:latest", client=client, store=SyncMemoryStore()), str)
+assert_type(sync_import_image("alpine:latest", client=client, store=SyncMemoryStore(), cache_ttl=None), str)
 assert_type(sync_build_image(".", client=client, store=SyncMemoryStore()), str)
 '''
 
@@ -19,7 +19,7 @@ name = "async_helpers_return_image_uuid"
 code = '''
 async def use():
     client = ContreeAsyncClient()
-    assert_type(await async_import_image("alpine:latest", client=client, store=AsyncMemoryStore()), str)
+    assert_type(await async_import_image("alpine:latest", client=client, store=AsyncMemoryStore(), cache_ttl=None), str)
     assert_type(await async_build_image(".", client=client, store=AsyncMemoryStore()), str)
 '''
 

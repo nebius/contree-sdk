@@ -86,7 +86,7 @@ def sync_import_image(  # noqa: PLR0913 - explicit connection and import options
     no_cache: bool = False,
     store: SyncStore | None = None,
     cache_dir: str | Path | None = None,
-    cache_ttl: float = IMPORT_CACHE_TTL,
+    cache_ttl: float | None = IMPORT_CACHE_TTL,
     url: str | None = None,
     project: str | None = None,
     token: str | None = None,
@@ -101,7 +101,8 @@ def sync_import_image(  # noqa: PLR0913 - explicit connection and import options
 
     Registry names such as alpine:latest and docker:// URLs are accepted. Pass
     ImageImportRegistry for registry credentials. Results are cached for one
-    hour by default. no_cache=True imports again and refreshes the cached result.
+    hour by default; cache_ttl=None keeps results without expiration.
+    no_cache=True imports again and refreshes the cached result.
     A requested tag is reapplied on cache hits. Timeout or interruption after
     submission requests cancellation of the import operation. Import failure or
     a missing result image raises FailedOperationError.
@@ -166,7 +167,7 @@ async def async_import_image(  # noqa: PLR0913 - explicit connection and import 
     no_cache: bool = False,
     store: AsyncStore | None = None,
     cache_dir: str | Path | None = None,
-    cache_ttl: float = IMPORT_CACHE_TTL,
+    cache_ttl: float | None = IMPORT_CACHE_TTL,
     url: str | None = None,
     project: str | None = None,
     token: str | None = None,
@@ -181,7 +182,8 @@ async def async_import_image(  # noqa: PLR0913 - explicit connection and import 
 
     Registry names such as alpine:latest and docker:// URLs are accepted. Pass
     ImageImportRegistry for registry credentials. Results are cached for one
-    hour by default. no_cache=True imports again and refreshes the cached result.
+    hour by default; cache_ttl=None keeps results without expiration.
+    no_cache=True imports again and refreshes the cached result.
     A requested tag is reapplied on cache hits. Timeout or interruption after
     submission requests cancellation of the import operation. Import failure or
     a missing result image raises FailedOperationError.

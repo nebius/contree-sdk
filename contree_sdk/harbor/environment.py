@@ -150,7 +150,9 @@ class ConTreeEnvironment(BaseEnvironment):
         if docker_image and should_use_prebuilt_docker_image(
             self.environment_dir, docker_image=docker_image, force_build=force_build
         ):
-            contree_image = await async_import_image(docker_image, client=client, timeout=self.IMAGE_IMPORT_TIMEOUT_SEC)
+            contree_image = await async_import_image(
+                docker_image, client=client, timeout=self.IMAGE_IMPORT_TIMEOUT_SEC, cache_ttl=None
+            )
         else:
             contree_image = await async_build_image(
                 self.environment_dir, client=client, timeout=math.ceil(self.task_env_config.build_timeout_sec)

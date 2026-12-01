@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -117,6 +118,19 @@ async def test_import_default_cache_persists_across_calls(mode, api, profile, tm
     assert b"secret" not in (tmp_path / "xdg/contree/images.sqlite3").read_bytes()
 
 
+@pytest.mark.parametrize(
+    ("options", "reimports"), [({}, True), ({"cache_ttl": None}, False)], ids=["default-ttl", "no-expiration"]
+)
+async def test_import_cache_lifetime(mode, api, profile, monkeypatch, options, reimports):
+    helper = async_import_image if mode else sync_import_image
+    assert await invoke(helper, "alpine:latest", profile=profile, client_type=api, **options) == "imported"
+    tomorrow = time.time() + 24 * 60 * 60
+    monkeypatch.setattr(time, "time", lambda: tomorrow)
+
+    assert await invoke(helper, "alpine:latest", profile=profile, client_type=api, **options) == "imported"
+    assert len(api.instances[1].calls_for("import_image")) == int(reimports)
+
+
 async def test_import_refresh_and_zero_ttl(mode, api, profile):
     helper = async_import_image if mode else sync_import_image
     for options in [{}, {"no_cache": True, "cache_ttl": 0}, {}]:
@@ -175,6 +189,22 @@ async def test_build_persists_layers_and_uploads_without_rebuilding(mode, api, p
     assert first.closed == second.closed == 1
     assert not (tmp_path / "xdg/contree/builds.sqlite3").exists()
     assert (tmp_path / "xdg/contree/images.sqlite3").is_file()
+
+
+@pytest.mark.parametrize(
+    ("filename", "content"),
+    [
+        ("message.txt", "changed\n"),
+        ("Dockerfile", "FROM base\nCOPY message.txt /message.txt\nRUN wc -c /message.txt\n"),
+    ],
+)
+async def test_build_cache_invalidates_changed_inputs(mode, api, profile, context, filename, content):
+    helper = async_build_image if mode else sync_build_image
+    await invoke(helper, context, profile=profile, client_type=api)
+    (context / filename).write_text(content)
+
+    assert await invoke(helper, context, profile=profile, client_type=api) == "built"
+    assert len(api.instances[1].calls_for("spawn_instance")) == 1
 
 
 async def test_build_no_cache_bypasses_layers_but_reuses_uploads(mode, api, profile, context):
