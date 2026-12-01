@@ -146,7 +146,7 @@ class ConTreeEnvironment(BaseEnvironment):
 
         resources_limits = InstanceResourcesLimits(
             cpu=self._effective_cpus if self._effective_cpus is not None else ...,
-            memory_mib=self._effective_memory_mb if self._effective_memory_mb is not None else ...,
+            vm_memory_mib=self._effective_memory_mb if self._effective_memory_mb is not None else ...,
             max_layer_bytes=self._effective_storage_mb * 1024**2 if self._effective_storage_mb is not None else ...,
         )
         snapshot_policy = IdleSnapshotPolicy(self._snapshot_idle_sec)

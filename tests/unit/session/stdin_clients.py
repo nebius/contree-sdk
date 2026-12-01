@@ -1,5 +1,7 @@
 """Controlled input delivery with the real SDK lifecycle and testing transport."""
 
+from types import EllipsisType
+
 from contree_client.models import InstanceSpawnResponse, StreamRepr
 
 from tests.unit.session.lazy_clients import LiveAsyncClient, LiveClient, event
@@ -14,8 +16,10 @@ class StdinClient(LiveClient):
         self.received = bytearray()
         self.auto_exit = False
 
-    def spawn_instance(self, command: str, image: str, **kwargs) -> InstanceSpawnResponse:
-        response = super().spawn_instance(command, image, **kwargs)
+    def spawn_instance(
+        self, image: str, *, command: str | EllipsisType | None = ..., **kwargs
+    ) -> InstanceSpawnResponse:
+        response = super().spawn_instance(image, command=command, **kwargs)
         if self.ready:
             self.streams[response.uuid].put(event("spawn"))
         return response
@@ -40,8 +44,10 @@ class AsyncStdinClient(LiveAsyncClient):
         self.received = bytearray()
         self.auto_exit = False
 
-    async def spawn_instance(self, command: str, image: str, **kwargs) -> InstanceSpawnResponse:
-        response = await super().spawn_instance(command, image, **kwargs)
+    async def spawn_instance(
+        self, image: str, *, command: str | EllipsisType | None = ..., **kwargs
+    ) -> InstanceSpawnResponse:
+        response = await super().spawn_instance(image, command=command, **kwargs)
         if self.ready:
             await self.streams[response.uuid].put(event("spawn"))
         return response

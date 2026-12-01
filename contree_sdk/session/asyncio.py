@@ -958,8 +958,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
         """
         timeout = request.timeout_seconds
         return await self.client.spawn_instance(
-            request.title,
             image_uuid,
+            command=request.title,
             disposable=request.disposable,
             shell=request.shell is not None,
             args=list(request.args),

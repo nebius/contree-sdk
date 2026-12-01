@@ -165,7 +165,7 @@ async def test_custom_class_receives_components_and_options(profile, asynchronou
     policy = IdleSnapshotPolicy(120)
     commit = ZeroExitCommitPolicy()
     selected = CustomAsyncLazy if asynchronous else CustomLazy
-    resources = InstanceResourcesLimits(cpu=2, memory_mib=2048)
+    resources = InstanceResourcesLimits(cpu=2, memory_mib=2048, vm_memory_mib=5120)
     options: dict[str, Any] = {
         "image": "base",
         "profile": profile,
@@ -219,7 +219,7 @@ async def test_custom_class_receives_components_and_options(profile, asynchronou
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 async def test_resource_defaults_reach_saved_sessions(profile, asynchronous):
-    resources = InstanceResourcesLimits(cpu=2, memory_mib=2048)
+    resources = InstanceResourcesLimits(cpu=2, memory_mib=2048, vm_memory_mib=5120)
     selected = ContreeAsyncSession if asynchronous else ContreeSession
     options: dict[str, Any] = {
         "image": "base",

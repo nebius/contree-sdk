@@ -1,6 +1,7 @@
 """Transport outcomes for stage copies, including controlled live VM clients."""
 
 from dataclasses import replace
+from types import EllipsisType
 
 from contree_client.models import (
     FileItem,
@@ -44,8 +45,10 @@ class CopyClient(LiveClient):
         super().__init__()
         self.sleep_operations = set()
 
-    def spawn_instance(self, command: str, image: str, **kwargs) -> InstanceSpawnResponse:
-        response = super().spawn_instance(command, image, **kwargs)
+    def spawn_instance(
+        self, image: str, *, command: str | EllipsisType | None = ..., **kwargs
+    ) -> InstanceSpawnResponse:
+        response = super().spawn_instance(image, command=command, **kwargs)
         self.streams[response.uuid].put(event("spawn"))
         if command == "sleep":
             self.sleep_operations.add(response.uuid)
@@ -63,8 +66,10 @@ class CopyAsyncClient(LiveAsyncClient):
         super().__init__()
         self.sleep_operations = set()
 
-    async def spawn_instance(self, command: str, image: str, **kwargs) -> InstanceSpawnResponse:
-        response = await super().spawn_instance(command, image, **kwargs)
+    async def spawn_instance(
+        self, image: str, *, command: str | EllipsisType | None = ..., **kwargs
+    ) -> InstanceSpawnResponse:
+        response = await super().spawn_instance(image, command=command, **kwargs)
         await self.streams[response.uuid].put(event("spawn"))
         if command == "sleep":
             self.sleep_operations.add(response.uuid)

@@ -27,7 +27,7 @@ def wait_state(lazy, predicate):
 
 
 def test_shared_vm_snapshot_and_next_image():
-    resources = InstanceResourcesLimits(cpu=2, memory_mib=2048)
+    resources = InstanceResourcesLimits(cpu=2, vm_memory_mib=5120, memory_mib=2048)
     client = LiveClient()
     base = ContreeSession(client, image="base", resources_limits=resources)
     with LazySession(base) as lazy:
@@ -45,7 +45,7 @@ def test_shared_vm_snapshot_and_next_image():
         assert entry.image_uuid == "image-op-1"
         assert len(base.history()[0]) == 2
         lazy.run("third")
-        assert client.calls_for("spawn_instance")[1].args[1] == "image-op-1"
+        assert client.calls_for("spawn_instance")[1].args[0] == "image-op-1"
         assert all(call.kwargs["resources_limits"] == resources for call in client.calls_for("spawn_instance"))
         assert all(
             call.kwargs.get("resources_limits", ...) is Ellipsis
@@ -135,7 +135,7 @@ def test_vm_deadline_drains_and_resumes_from_snapshot(monkeypatch):
             client.auto_exit = True
             client.streams["op-1"].put(event("exit", handle.spid))
             assert following.result(timeout=2).stdout == StreamRepr(value="next", encoding="ascii", truncated=False)
-        assert client.calls_for("spawn_instance")[1].args[1] == "image-op-1"
+        assert client.calls_for("spawn_instance")[1].args[0] == "image-op-1"
         assert all(call.kwargs["timeout"] == 60 for call in client.calls_for("spawn_instance"))
     assert all(timer.cancelled for timer in timers.timers)
 
@@ -169,7 +169,7 @@ def test_snapshot_with_unchanged_image_stops_vm_and_records_checkpoint(monkeypat
     assert second.parent_id == first.id
     assert second.id != first.id
     assert len(base.history()[0]) == 3
-    assert [call.args[1] for call in client.calls_for("spawn_instance")] == ["base", "base"]
+    assert [call.args[0] for call in client.calls_for("spawn_instance")] == ["base", "base"]
     assert len(client.calls_for("operation_subprocess_kill")) == 2
 
 
@@ -207,7 +207,7 @@ def test_real_idle_timer_saves_without_another_session_call_across_vm_cycles():
             assert lazy.state.snapshots == cycle
             assert base.image_uuid == f"image-op-{cycle}"
             assert policy._timer is None
-        assert [call.args[1] for call in client.calls_for("spawn_instance")] == ["base", "image-op-1"]
+        assert [call.args[0] for call in client.calls_for("spawn_instance")] == ["base", "image-op-1"]
         assert len(client.calls_for("operation_subprocess_kill")) == 2
     finally:
         lazy.abort()
@@ -387,8 +387,8 @@ def test_idle_deadline_during_startup_still_admits_first_command():
     timers = ManualTimers()
 
     class SlowStartClient(LiveClient):
-        def spawn_instance(self, command, image, **kwargs):
-            response = super().spawn_instance(command, image, **kwargs)
+        def spawn_instance(self, image, *, command=..., **kwargs):
+            response = super().spawn_instance(image, command=command, **kwargs)
             timers.advance(100)
             return response
 
@@ -495,8 +495,8 @@ def test_vm_deadline_uses_effective_timeout_and_original_start_time(override, vm
     timers = ManualTimers()
 
     class SlowClient(LiveClient):
-        def spawn_instance(self, command, image, **kwargs):
-            response = super().spawn_instance(command, image, **kwargs)
+        def spawn_instance(self, image, *, command=..., **kwargs):
+            response = super().spawn_instance(image, command=command, **kwargs)
             timers.advance(startup)
             return response
 
@@ -530,7 +530,7 @@ def test_vm_deadline_uses_effective_timeout_and_original_start_time(override, vm
         effective_timeout *= 2
         startup = deadline + 5
         lazy.run("third")
-        assert client.calls_for("spawn_instance")[1].args[1] == "image-op-1"
+        assert client.calls_for("spawn_instance")[1].args[0] == "image-op-1"
         assert timers.timers[-1].deadline == deadline + effective_timeout - 10
         assert not lazy.duration_policy.should_snapshot().done()
     assert all(timer.cancelled for timer in timers.timers)
@@ -541,8 +541,8 @@ def test_vm_deadline_expiring_during_startup_rejects_admission(inspection):
     timers = ManualTimers()
 
     class SlowClient(LiveClient):
-        def spawn_instance(self, command, image, **kwargs):
-            response = super().spawn_instance(command, image, **kwargs)
+        def spawn_instance(self, image, *, command=..., **kwargs):
+            response = super().spawn_instance(image, command=command, **kwargs)
             timers.advance(60)
             return response
 
@@ -575,7 +575,7 @@ def test_inspection_spawn_failure_cancels_duration_timer_without_worker():
     timers = ManualTimers()
 
     class FailedSpawnClient(LiveClient):
-        def spawn_instance(self, command, image, **kwargs):
+        def spawn_instance(self, image, *, command=..., **kwargs):
             raise OSError("spawn failed")
 
     base = ContreeSession(FailedSpawnClient(), image="base")
@@ -679,7 +679,7 @@ def test_lifecycle_during_resumed_vm_startup(finish):
             finishing.result(timeout=2)
             if finish == "snapshot":
                 assert exit_code_of(command.result(timeout=2)) == 0
-                assert client.calls_for("spawn_instance")[-1].args[1] == "image-op-2"
+                assert client.calls_for("spawn_instance")[-1].args[0] == "image-op-2"
             else:
                 with pytest.raises(RuntimeError, match="closed"):
                     command.result(timeout=2)

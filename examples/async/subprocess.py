@@ -11,7 +11,7 @@ from contree_sdk.session import ContreeAsyncSession
 
 def exit_code(result: InstanceResult) -> int:
     state = result.state
-    if isinstance(state, EllipsisType) or isinstance(state.exit_code, EllipsisType):
+    if isinstance(state, EllipsisType) or not isinstance(state.exit_code, int):
         raise TypeError("command produced no exit code")
     return state.exit_code
 

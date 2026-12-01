@@ -58,8 +58,8 @@ def test_build_image(doc_api, capsys):
     calls = client.calls_for("spawn_instance")
     assert len(calls) == 2
     assert calls[0].kwargs["files"]["/greet.sh"].uuid == "uploaded-file"
-    assert "chmod +x /greet.sh" in calls[0].args[0]
-    assert calls[1].args[1] == "image-1"
+    assert "chmod +x /greet.sh" in calls[0].kwargs["command"]
+    assert calls[1].args[0] == "image-1"
     assert calls[1].kwargs["env"] == {"GREETING": "hello from a built image"}
     assert client.calls_for("update_image_tag")[0].args == ("image-1", "example/greeter:latest")
     assert capsys.readouterr().out.endswith("hello from a built image\n\n")

@@ -118,6 +118,8 @@ class SubprocessResult:
             raise RuntimeError("subprocess event stream is incomplete: spawn and exit are required")
         exited = self.exited
         usage = exited.resources
+        if not isinstance(usage, EventResources):
+            raise TypeError("expected resource counters")
         user_time = usage.user_time_us / 1e6
         system_time = usage.sys_time_us / 1e6
         stdout = StreamRepr.from_bytes(bytes(self.stdout))

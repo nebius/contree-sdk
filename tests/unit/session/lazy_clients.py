@@ -6,6 +6,7 @@ import threading
 from collections.abc import AsyncGenerator, Iterator
 from dataclasses import replace
 from datetime import datetime, timezone
+from types import EllipsisType
 from typing import Any
 
 from contree_client.models import (
@@ -108,8 +109,10 @@ class LiveClient(ContreeClient):
     def record_call(self, name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
         self.calls.append(Call(name, args, kwargs))
 
-    def spawn_instance(self, command: str, image: str, **kwargs) -> InstanceSpawnResponse:
-        self.record_call("spawn_instance", (command, image), kwargs)
+    def spawn_instance(
+        self, image: str, *, command: str | EllipsisType | None = ..., **kwargs
+    ) -> InstanceSpawnResponse:
+        self.record_call("spawn_instance", (image,), {"command": command, **kwargs})
         self.sequence += 1
         operation_id = f"op-{self.sequence}"
         self.streams[operation_id] = queue.Queue()
@@ -197,8 +200,10 @@ class LiveAsyncClient(ContreeAsyncClient):
     def record_call(self, name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
         self.calls.append(Call(name, args, kwargs))
 
-    async def spawn_instance(self, command: str, image: str, **kwargs) -> InstanceSpawnResponse:
-        self.record_call("spawn_instance", (command, image), kwargs)
+    async def spawn_instance(
+        self, image: str, *, command: str | EllipsisType | None = ..., **kwargs
+    ) -> InstanceSpawnResponse:
+        self.record_call("spawn_instance", (image,), {"command": command, **kwargs})
         self.sequence += 1
         operation_id = f"op-{self.sequence}"
         self.streams[operation_id] = asyncio.Queue()

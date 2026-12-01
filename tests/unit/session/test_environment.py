@@ -202,7 +202,9 @@ async def test_legacy_history_without_resources_uses_service_defaults(session):
     assert session.client.calls_for("spawn_instance")[0].kwargs["resources_limits"] is Ellipsis
 
 
-@pytest.mark.parametrize("limits", [None, InstanceResourcesLimits(), InstanceResourcesLimits(cpu=1)])
+@pytest.mark.parametrize(
+    "limits", [None, InstanceResourcesLimits(), InstanceResourcesLimits(cpu=1, memory_mib=2048, vm_memory_mib=5120)]
+)
 async def test_change_resources_limits_replaces_and_persists_defaults(session, limits):
     parent_id = session.tip_id
     supplied = deepcopy(limits)

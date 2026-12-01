@@ -859,8 +859,8 @@ class ContreeSession(SyncExecutor):  # noqa: PLR0904 - public extension contract
         """
         timeout = request.timeout_seconds
         return self.client.spawn_instance(
-            request.title,
             image_uuid,
+            command=request.title,
             disposable=request.disposable,
             shell=request.shell is not None,
             args=list(request.args),

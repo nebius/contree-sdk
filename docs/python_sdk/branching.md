@@ -76,7 +76,7 @@ assert [call.args[0] for call in sandbox_api.sync.calls_for("inspect_image_downl
     "image-op-2",
     "image-op-1",
 ]
-assert sandbox_api.sync.calls_for("spawn_instance")[1].args[1] == "image-op-1"
+assert sandbox_api.sync.calls_for("spawn_instance")[1].args[0] == "image-op-1"
 assert capsys.readouterr().out == "experiment: candidate\nmain: baseline\n"
 ```
 -->
@@ -129,7 +129,7 @@ assert [call.args[0] for call in sandbox_api.async_client.calls_for("inspect_ima
     "image-op-2",
     "image-op-1",
 ]
-assert sandbox_api.async_client.calls_for("spawn_instance")[1].args[1] == "image-op-1"
+assert sandbox_api.async_client.calls_for("spawn_instance")[1].args[0] == "image-op-1"
 assert capsys.readouterr().out == "experiment: candidate\nmain: baseline\n"
 ```
 -->

@@ -48,7 +48,7 @@ def exit_code_of(result: InstanceResult) -> int | None:
 
 async def test_run_retries_only_pre_admission_for_standalone_operation(monkeypatch):
     client = LiveAsyncClient()
-    await client.spawn_instance("sleep", "base")
+    await client.spawn_instance("base", command="sleep")
     create = client.operation_subprocess_create
     received_args = []
 
@@ -71,7 +71,7 @@ async def test_run_retries_only_pre_admission_for_standalone_operation(monkeypat
         raise ServerError(504, "guest spawn timed out")
 
     monkeypatch.setattr(client, "operation_subprocess_create", ambiguous_create)
-    await client.spawn_instance("sleep", "base")
+    await client.spawn_instance("base", command="sleep")
     async with AsyncOperation(client, "op-2") as operation:
         with pytest.raises(ServerError):
             await operation.run("echo")
@@ -281,7 +281,7 @@ class TestShutdown:
     @pytest.mark.parametrize("failure", ["cancel", "transport"])
     async def test_shutdown_preserves_unexpected_reader_failure(self, failure):
         client = LiveAsyncClient()
-        await client.spawn_instance("sleep", "base")
+        await client.spawn_instance("base", command="sleep")
         operation = AsyncOperation(client, "op-1", shutdown_timeout=0.01)
         await anext(operation.events(spid=1, timeout=1))
         if failure == "cancel":

@@ -46,9 +46,9 @@ async def backend(tmp_path, monkeypatch):
     [
         ({}, {}, InstanceResourcesLimits()),
         (
-            {"cpus": 1, "memory_mb": 1024, "storage_mb": 4096},
+            {"cpus": 1, "memory_mb": 5120, "storage_mb": 4096},
             {},
-            InstanceResourcesLimits(cpu=1, memory_mib=1024, max_layer_bytes=4096 * 1024**2),
+            InstanceResourcesLimits(cpu=1, vm_memory_mib=5120, max_layer_bytes=4096 * 1024**2),
         ),
         ({"storage_mb": 1537}, {}, InstanceResourcesLimits(max_layer_bytes=1537 * 1024**2)),
         (
@@ -60,12 +60,12 @@ async def backend(tmp_path, monkeypatch):
                 "cpu_enforcement_policy": "limit",
                 "memory_enforcement_policy": "limit",
             },
-            InstanceResourcesLimits(cpu=2, memory_mib=3072, max_layer_bytes=2048 * 1024**2),
+            InstanceResourcesLimits(cpu=2, vm_memory_mib=3072, max_layer_bytes=2048 * 1024**2),
         ),
         (
             {"cpus": 2, "memory_mb": 3072},
             {"cpu_enforcement_policy": "ignore"},
-            InstanceResourcesLimits(memory_mib=3072),
+            InstanceResourcesLimits(vm_memory_mib=3072),
         ),
         ({"cpus": 2, "memory_mb": 3072}, {"memory_enforcement_policy": "ignore"}, InstanceResourcesLimits(cpu=2)),
         (
@@ -212,9 +212,9 @@ async def test_exec_resumes_after_idle_snapshot(backend):
         assert (await env.exec("echo resumed")).return_code == 0
         spawns = client.calls_for("spawn_instance")
         assert len(spawns) == 2
-        assert spawns[-1].args[1] == "image-op-1"
+        assert spawns[-1].args[0] == "image-op-1"
         assert all(
-            call.kwargs["resources_limits"] == InstanceResourcesLimits(cpu=2, memory_mib=3072) for call in spawns
+            call.kwargs["resources_limits"] == InstanceResourcesLimits(cpu=2, vm_memory_mib=3072) for call in spawns
         )
     finally:
         await env.stop()
@@ -374,7 +374,7 @@ async def test_start_reuses_client_for_image_import_and_execution(backend, monke
         assert module.async_import_image.await_args.args == ("alpine:latest",)
         assert module.async_import_image.await_args.kwargs["client"] is client
         assert module.async_import_image.await_args.kwargs["timeout"] == env.IMAGE_IMPORT_TIMEOUT_SEC
-        assert client.calls_for("spawn_instance")[0].args[1] == "base"
+        assert client.calls_for("spawn_instance")[0].args[0] == "base"
         assert (await env.exec("true")).return_code == 0
         if from_env:
             from_profile.assert_called_once()

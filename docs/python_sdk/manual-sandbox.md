@@ -63,7 +63,7 @@ def main() -> None:
                 image="tag:alpine:latest",
                 store=store,
                 file_transfer=transfer,
-                resources_limits=InstanceResourcesLimits(cpu=2, memory_mib=2048),
+                resources_limits=InstanceResourcesLimits(cpu=2, vm_memory_mib=5120, memory_mib=2048),
             )
             policy = IdleSnapshotPolicy(10)
             with LazySession(base, snapshot_policy=policy) as sandbox:
@@ -80,7 +80,7 @@ name: test_manual_sandbox
 ```python
 assert len(sandbox_api.sync.calls_for("spawn_instance")) == 1
 assert sandbox_api.sync.calls_for("spawn_instance")[0].kwargs["resources_limits"] == InstanceResourcesLimits(
-    cpu=2, memory_mib=2048
+    cpu=2, vm_memory_mib=5120, memory_mib=2048
 )
 assert len(sandbox_api.sync.calls_for("operation_subprocess_create")) == 2
 assert sandbox_api.sync.calls_for("operation_subprocess_kill")[0].args[1] == 1
@@ -122,7 +122,7 @@ async def main() -> None:
                 image="tag:alpine:latest",
                 store=store,
                 file_transfer=transfer,
-                resources_limits=InstanceResourcesLimits(cpu=2, memory_mib=2048),
+                resources_limits=InstanceResourcesLimits(cpu=2, vm_memory_mib=5120, memory_mib=2048),
             )
             await base.ensure_ready()
             policy = IdleSnapshotPolicy(10)
@@ -140,7 +140,7 @@ name: test_manual_sandbox_async
 ```python
 assert len(sandbox_api.async_client.calls_for("spawn_instance")) == 1
 assert sandbox_api.async_client.calls_for("spawn_instance")[0].kwargs["resources_limits"] == InstanceResourcesLimits(
-    cpu=2, memory_mib=2048
+    cpu=2, vm_memory_mib=5120, memory_mib=2048
 )
 assert len(sandbox_api.async_client.calls_for("operation_subprocess_create")) == 2
 assert sandbox_api.async_client.calls_for("operation_subprocess_kill")[0].args[1] == 1

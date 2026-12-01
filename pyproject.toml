@@ -18,7 +18,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "contree-client[httpx]>=0.6.0",
+    "contree-client[httpx]~=0.6.2",
     "typing-extensions; python_version < '3.11'",
 ]
 

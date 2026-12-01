@@ -195,7 +195,7 @@ name: test_store_resume_sync
 ```python
 assert capsys.readouterr().out == "saved\n\n"
 assert len(sandbox_api.sync.calls_for("resolve_image")) == 1
-assert sandbox_api.sync.calls_for("spawn_instance")[1].args[1] == "image-op-1"
+assert sandbox_api.sync.calls_for("spawn_instance")[1].args[0] == "image-op-1"
 
 with SyncSQLiteStore("sessions.db") as reopened:
     nodes = reopened.list_nodes("my-project").items
@@ -236,7 +236,7 @@ name: test_store_resume_async
 ```python
 assert capsys.readouterr().out == "saved\n\n"
 assert len(sandbox_api.async_client.calls_for("resolve_image")) == 1
-assert sandbox_api.async_client.calls_for("spawn_instance")[1].args[1] == "image-op-1"
+assert sandbox_api.async_client.calls_for("spawn_instance")[1].args[0] == "image-op-1"
 from contree_sdk.store import SyncSQLiteStore
 
 with SyncSQLiteStore("sessions.db") as reopened:
@@ -426,7 +426,7 @@ name: test_store_catalog_sync
 assert capsys.readouterr().out == "project-b\n\n"
 assert sandbox_api.sync.calls_for("inspect_image_download")[0].args == ("image-op-2", "/project.txt")
 assert len(sandbox_api.sync.calls_for("spawn_instance")) == 2
-assert all(call.args[1] == "base" for call in sandbox_api.sync.calls_for("spawn_instance"))
+assert all(call.args[0] == "base" for call in sandbox_api.sync.calls_for("spawn_instance"))
 ```
 -->
 
@@ -464,7 +464,7 @@ name: test_store_catalog_async
 assert capsys.readouterr().out == "project-b\n\n"
 assert sandbox_api.async_client.calls_for("inspect_image_download")[0].args == ("image-op-2", "/project.txt")
 assert len(sandbox_api.async_client.calls_for("spawn_instance")) == 2
-assert all(call.args[1] == "base" for call in sandbox_api.async_client.calls_for("spawn_instance"))
+assert all(call.args[0] == "base" for call in sandbox_api.async_client.calls_for("spawn_instance"))
 ```
 -->
 
@@ -542,7 +542,7 @@ from contree_client.models import InstanceResourcesLimits
 from contree_sdk import create_sandbox_session
 
 with create_sandbox_session(image="tag:alpine:latest") as session:
-    session.change_resources_limits(InstanceResourcesLimits(cpu=2, memory_mib=2048))
+    session.change_resources_limits(InstanceResourcesLimits(cpu=2, vm_memory_mib=5120, memory_mib=2048))
     session.run("echo", args=("resources configured",))
     session.change_resources_limits(None)
 ```
@@ -552,7 +552,7 @@ name: test_change_resources
 ```python
 assert session.resources_limits is None
 assert sandbox_api.sync.calls_for("spawn_instance")[0].kwargs["resources_limits"] == InstanceResourcesLimits(
-    cpu=2, memory_mib=2048
+    cpu=2, vm_memory_mib=5120, memory_mib=2048
 )
 ```
 -->
@@ -605,7 +605,7 @@ assert [call.kwargs["networking"].to_dict() for call in calls] == [
     {"enabled": True, "policy": ["11111111-1111-4111-8111-111111111111"]},
     {"enabled": False, "policy": ["11111111-1111-4111-8111-111111111111"]},
 ]
-assert calls[1].args[1] == "image-op-1"
+assert calls[1].args[0] == "image-op-1"
 ```
 -->
 

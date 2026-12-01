@@ -25,7 +25,10 @@ def client() -> ContreeClient:
     ("defaults", "expected"),
     [
         (None, ...),
-        (InstanceResourcesLimits(cpu=2, memory_mib=2048), InstanceResourcesLimits(cpu=2, memory_mib=2048)),
+        (
+            InstanceResourcesLimits(cpu=2, memory_mib=2048, vm_memory_mib=5120),
+            InstanceResourcesLimits(cpu=2, memory_mib=2048, vm_memory_mib=5120),
+        ),
     ],
 )
 def test_resource_defaults_and_per_run_overrides(client, defaults, expected):
@@ -68,13 +71,13 @@ def test_construct_resumes_from_existing_session(client: ContreeClient):
         image="tag:python:3.11",
         store=store,
         session_id="my-session",
-        resources_limits=InstanceResourcesLimits(cpu=2, memory_mib=2048),
+        resources_limits=InstanceResourcesLimits(cpu=2, memory_mib=2048, vm_memory_mib=5120),
     )
 
     resumed = ContreeSession(client, store=store, session_id="my-session")
     assert resumed.image_uuid == first.image_uuid
     assert resumed.tip_id == first.tip_id
-    assert resumed.resources_limits == InstanceResourcesLimits(cpu=2, memory_mib=2048)
+    assert resumed.resources_limits == InstanceResourcesLimits(cpu=2, memory_mib=2048, vm_memory_mib=5120)
 
 
 def test_run_disposable_does_not_advance_history(client: ContreeClient):

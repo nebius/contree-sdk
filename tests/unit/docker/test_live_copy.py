@@ -64,7 +64,7 @@ async def test_tar_bytes_live_unpack_and_signal_before_commit(live_copy, tmp_pat
     assert await build(builder, tmp_path, on_event=notifications.append) == "image-op-1"
     assert uploaded == [archive_bytes()]
     spawn = client.calls_for("spawn_instance")[0]
-    assert spawn.args[0] == "sleep"
+    assert spawn.kwargs["command"] == "sleep"
     assert spawn.kwargs["args"] == ["infinity"]
     assert spawn.kwargs["files"] is ...
     assert (spawn.kwargs["uid"], spawn.kwargs["gid"]) == (0, 0)

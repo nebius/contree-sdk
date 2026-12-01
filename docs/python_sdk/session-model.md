@@ -52,7 +52,7 @@ assert capsys.readouterr().out == "image-op-1\n"
 assert len(sandbox_api.sync.calls_for("operation_subprocess_create")) == 3
 spawns = sandbox_api.sync.calls_for("spawn_instance")
 assert len(spawns) == 2
-assert spawns[1].args[1] == "image-op-1"
+assert spawns[1].args[0] == "image-op-1"
 ```
 -->
 
@@ -93,7 +93,7 @@ assert capsys.readouterr().out == "image-op-1\n"
 assert len(sandbox_api.async_client.calls_for("operation_subprocess_create")) == 3
 spawns = sandbox_api.async_client.calls_for("spawn_instance")
 assert len(spawns) == 2
-assert spawns[1].args[1] == "image-op-1"
+assert spawns[1].args[0] == "image-op-1"
 ```
 -->
 
@@ -139,7 +139,7 @@ with create_sandbox_session(image="tag:alpine:latest", session_type=ContreeSessi
 name: test_save_every_command
 ```python
 spawns = doc_api.sync.calls_for("spawn_instance")
-assert [call.args[1] for call in spawns] == ["base-image", "image-1"]
+assert [call.args[0] for call in spawns] == ["base-image", "image-1"]
 assert all(call.kwargs["disposable"] is False for call in spawns)
 assert session.image_uuid == "image-2"
 assert capsys.readouterr().out == "ready\n\n"
@@ -175,7 +175,7 @@ async with create_sandbox_session(image="tag:alpine:latest", session_type=Contre
 name: test_save_every_command_async
 ```python
 spawns = doc_api.async_client.calls_for("spawn_instance")
-assert [call.args[1] for call in spawns] == ["base-image", "image-1"]
+assert [call.args[0] for call in spawns] == ["base-image", "image-1"]
 assert all(call.kwargs["disposable"] is False for call in spawns)
 assert session.image_uuid == "image-2"
 assert capsys.readouterr().out == "ready\n\n"
@@ -247,7 +247,7 @@ name: test_session_from_snapshot
 ```python
 assert capsys.readouterr().out == "baseline\n\n"
 spawns = sandbox_api.sync.calls_for("spawn_instance")
-assert [call.args[1] for call in spawns] == ["base", "image-op-1"]
+assert [call.args[0] for call in spawns] == ["base", "image-op-1"]
 resolved = sandbox_api.sync.calls_for("resolve_image")
 assert [call.args[0] for call in resolved] == ["tag:alpine:latest", "image-op-1"]
 ```
@@ -299,7 +299,7 @@ name: test_session_from_snapshot_async
 ```python
 assert capsys.readouterr().out == "baseline\n\n"
 spawns = sandbox_api.async_client.calls_for("spawn_instance")
-assert [call.args[1] for call in spawns] == ["base", "image-op-1"]
+assert [call.args[0] for call in spawns] == ["base", "image-op-1"]
 resolved = sandbox_api.async_client.calls_for("resolve_image")
 assert [call.args[0] for call in resolved] == ["tag:alpine:latest", "image-op-1"]
 ```

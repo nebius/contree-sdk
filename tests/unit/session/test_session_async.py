@@ -21,7 +21,10 @@ def client() -> ContreeAsyncClient:
     ("defaults", "expected"),
     [
         (None, ...),
-        (InstanceResourcesLimits(cpu=2, memory_mib=2048), InstanceResourcesLimits(cpu=2, memory_mib=2048)),
+        (
+            InstanceResourcesLimits(cpu=2, memory_mib=2048, vm_memory_mib=5120),
+            InstanceResourcesLimits(cpu=2, memory_mib=2048, vm_memory_mib=5120),
+        ),
     ],
 )
 async def test_resource_defaults_and_per_run_overrides(client, defaults, expected):
@@ -83,7 +86,7 @@ async def test_construct_resumes_from_existing_session(client: ContreeAsyncClien
         image="tag:python:3.11",
         store=store,
         session_id="my-session",
-        resources_limits=InstanceResourcesLimits(cpu=2, memory_mib=2048),
+        resources_limits=InstanceResourcesLimits(cpu=2, memory_mib=2048, vm_memory_mib=5120),
     )
     await first.ensure_ready()
 
@@ -91,7 +94,7 @@ async def test_construct_resumes_from_existing_session(client: ContreeAsyncClien
     await resumed.ensure_ready()
     assert resumed.image_uuid == first.image_uuid
     assert resumed.tip_id == first.tip_id
-    assert resumed.resources_limits == InstanceResourcesLimits(cpu=2, memory_mib=2048)
+    assert resumed.resources_limits == InstanceResourcesLimits(cpu=2, memory_mib=2048, vm_memory_mib=5120)
 
 
 async def test_run_disposable_does_not_advance_history(client: ContreeAsyncClient):

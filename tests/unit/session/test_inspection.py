@@ -157,7 +157,7 @@ async def test_inspect_error_does_not_poison_saved_session(setup):
             await invoke(view.list)
         assert lazy.error is None
         await invoke(lazy.run, "next")
-        assert client.calls_for("spawn_instance")[-1].args[1] == view.image_uuid
+        assert client.calls_for("spawn_instance")[-1].args[0] == view.image_uuid
     finally:
         await invoke(lazy.close)
 
@@ -214,7 +214,7 @@ def test_sync_inspect_drains_commands_and_pins_before_next_vm():
             view = reading.result(2)
             next_command.result(2)
             assert view.image_uuid == "image-op-1"
-            assert client.calls_for("spawn_instance")[-1].args[1] == view.image_uuid
+            assert client.calls_for("spawn_instance")[-1].args[0] == view.image_uuid
     finally:
         lazy.abort()
 
@@ -235,7 +235,7 @@ async def test_async_inspect_drains_commands_and_pins_before_next_vm():
         view = await asyncio.wait_for(reading, 2)
         await asyncio.wait_for(next_command, 2)
         assert view.image_uuid == "image-op-1"
-        assert client.calls_for("spawn_instance")[-1].args[1] == view.image_uuid
+        assert client.calls_for("spawn_instance")[-1].args[0] == view.image_uuid
     finally:
         await lazy.abort()
 
@@ -330,7 +330,7 @@ def test_sync_read_pins_image_without_holding_lifecycle_lock(monkeypatch):
             try:
                 assert started.wait(2)
                 pool.submit(lazy.run, "two").result(2)
-                assert client.calls_for("spawn_instance")[-1].args[1] == "image-op-1"
+                assert client.calls_for("spawn_instance")[-1].args[0] == "image-op-1"
             finally:
                 release.set()
             assert reading.result(2) == b"saved"
@@ -358,7 +358,7 @@ async def test_async_read_pins_image_without_holding_lifecycle_lock(monkeypatch)
     try:
         await asyncio.wait_for(started.wait(), 2)
         await asyncio.wait_for(lazy.run("two"), 2)
-        assert client.calls_for("spawn_instance")[-1].args[1] == "image-op-1"
+        assert client.calls_for("spawn_instance")[-1].args[0] == "image-op-1"
         release.set()
         assert await asyncio.wait_for(reading, 2) == b"saved"
         assert images == ["image-op-1"]
