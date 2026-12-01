@@ -15,6 +15,7 @@ import posixpath
 import shlex
 import stat
 from collections import deque
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import ClassVar, TypedDict
@@ -354,24 +355,24 @@ def copy_from_image(
             ctx.parent_hash = chain
             ctx.remember_metadata()
             continue
-        source = export_source(ctx, image, path, mode_override=mode)
-        destination, name = archive_destination(ctx, target, posixpath.basename(path), source.is_dir, len(sources) > 1)
-        if not source.is_dir:
-            resolved = replace(directive, dest=posixpath.join(destination, name or posixpath.basename(path)))
-            stage_image_file(ctx, source, path, resolved)
-            existing = inspect_destination(ctx, resolved.dest, {})
-            ctx.pending[-1] = replace(ctx.pending[-1], replace_existing=existing is not None)
-            continue
-        if destination == "/":
-            with ctx.create_archive_buffer() as buffer:
-                prepared = export_source(ctx, image, path, mode_override=mode, prepared=buffer)
-                if prepared.archive_info is None:
-                    raise ValueError("directory export has no archive metadata")
-                stage_archive(ctx, buffer, prepared.archive_info, destination, owner)
-        else:
+        resolution = resolve_destination(ctx, target)
+        with ctx.create_archive_buffer() if resolution[0] == "/" else nullcontext() as prepared:
+            source = export_source(ctx, image, path, mode_override=mode, prepared=prepared)
+            destination, name = resolved_archive_destination(
+                resolution, target, posixpath.basename(path), source.is_dir, len(sources) > 1
+            )
+            if not source.is_dir:
+                resolved = replace(directive, dest=posixpath.join(destination, name or posixpath.basename(path)))
+                stage_image_file(ctx, source, path, resolved)
+                existing = inspect_destination(ctx, resolved.dest, {})
+                ctx.pending[-1] = replace(ctx.pending[-1], replace_existing=existing is not None)
+                continue
             if source.archive_info is None:
                 raise ValueError("directory export has no archive metadata")
-            ctx.archives.append(StagedArchive(destination, source.uuid, source.sha256, source.archive_info, owner))
+            if prepared is not None:
+                stage_archive(ctx, prepared, source.archive_info, destination, owner)
+            else:
+                ctx.archives.append(StagedArchive(destination, source.uuid, source.sha256, source.archive_info, owner))
         apply_transfers(ctx, branch=branch)
         ctx.parent_hash = chain
         ctx.pending.clear()
@@ -535,26 +536,24 @@ async def copy_from_image_async(
             ctx.parent_hash = chain
             ctx.remember_metadata()
             continue
-        source = await export_source_async(ctx, image, path, mode_override=mode)
-        destination, name = await archive_destination_async(
-            ctx, target, posixpath.basename(path), source.is_dir, len(sources) > 1
-        )
-        if not source.is_dir:
-            resolved = replace(directive, dest=posixpath.join(destination, name or posixpath.basename(path)))
-            stage_image_file(ctx, source, path, resolved)
-            existing = await inspect_destination_async(ctx, resolved.dest, {})
-            ctx.pending[-1] = replace(ctx.pending[-1], replace_existing=existing is not None)
-            continue
-        if destination == "/":
-            with ctx.create_archive_buffer() as buffer:
-                prepared = await export_source_async(ctx, image, path, mode_override=mode, prepared=buffer)
-                if prepared.archive_info is None:
-                    raise ValueError("directory export has no archive metadata")
-                await stage_archive_async(ctx, buffer, prepared.archive_info, destination, owner)
-        else:
+        resolution = await resolve_destination_async(ctx, target)
+        with ctx.create_archive_buffer() if resolution[0] == "/" else nullcontext() as prepared:
+            source = await export_source_async(ctx, image, path, mode_override=mode, prepared=prepared)
+            destination, name = resolved_archive_destination(
+                resolution, target, posixpath.basename(path), source.is_dir, len(sources) > 1
+            )
+            if not source.is_dir:
+                resolved = replace(directive, dest=posixpath.join(destination, name or posixpath.basename(path)))
+                stage_image_file(ctx, source, path, resolved)
+                existing = await inspect_destination_async(ctx, resolved.dest, {})
+                ctx.pending[-1] = replace(ctx.pending[-1], replace_existing=existing is not None)
+                continue
             if source.archive_info is None:
                 raise ValueError("directory export has no archive metadata")
-            ctx.archives.append(StagedArchive(destination, source.uuid, source.sha256, source.archive_info, owner))
+            if prepared is not None:
+                await stage_archive_async(ctx, prepared, source.archive_info, destination, owner)
+            else:
+                ctx.archives.append(StagedArchive(destination, source.uuid, source.sha256, source.archive_info, owner))
         await apply_transfers_async(ctx, branch=branch)
         ctx.parent_hash = chain
         ctx.pending.clear()
@@ -565,12 +564,18 @@ async def copy_from_image_async(
 def archive_destination(
     ctx: BuildContext, dest: str, source_name: str, directory: bool, multiple: bool
 ) -> tuple[str, str | None]:
-    destination_directory = dest.endswith(("/", "/.", "/..")) or multiple
-    dest, existing_directory = resolve_destination(ctx, dest)
+    return resolved_archive_destination(resolve_destination(ctx, dest), dest, source_name, directory, multiple)
+
+
+def resolved_archive_destination(
+    resolution: tuple[str, bool], dest: str, source_name: str, directory: bool, multiple: bool
+) -> tuple[str, str | None]:
+    target, existing_directory = resolution
     if directory:
-        return dest, None
-    destination_directory = destination_directory or existing_directory
-    target = posixpath.join(dest, source_name) if destination_directory else dest
+        return target, None
+    # Docker follows an explicit destination symlink and replaces a symlink at the appended basename.
+    if dest.endswith(("/", "/.", "/..")) or multiple or existing_directory:
+        target = posixpath.join(target, source_name)
     return posixpath.dirname(target) or "/", posixpath.basename(target)
 
 
@@ -625,13 +630,9 @@ def resolve_destination(ctx: BuildContext, dest: str) -> tuple[str, bool]:
 async def archive_destination_async(
     ctx: AsyncBuildContext, dest: str, source_name: str, directory: bool, multiple: bool
 ) -> tuple[str, str | None]:
-    destination_directory = dest.endswith(("/", "/.", "/..")) or multiple
-    dest, existing_directory = await resolve_destination_async(ctx, dest)
-    if directory:
-        return dest, None
-    destination_directory = destination_directory or existing_directory
-    target = posixpath.join(dest, source_name) if destination_directory else dest
-    return posixpath.dirname(target) or "/", posixpath.basename(target)
+    return resolved_archive_destination(
+        await resolve_destination_async(ctx, dest), dest, source_name, directory, multiple
+    )
 
 
 async def resolve_destination_async(ctx: AsyncBuildContext, dest: str) -> tuple[str, bool]:

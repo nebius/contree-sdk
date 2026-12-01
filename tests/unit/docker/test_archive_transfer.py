@@ -4,6 +4,7 @@ import asyncio
 import io
 import tarfile
 from dataclasses import replace
+from threading import Event, get_ident
 
 import pytest
 from contree_client.models import DirectoryList, FileResponse, OperationEvent
@@ -242,6 +243,49 @@ async def test_root_split_preserves_files_and_cross_tree_links(transfer_case, mo
     assert len(buffers) == 2
     assert all(buffer.closed for buffer in buffers)
     assert not content.closed
+
+
+async def test_async_root_split_joins_worker_before_cancelling(tmp_path, monkeypatch):
+    client = TransferAsyncClient()
+    client.mock("ensure_file", FileResponse(uuid="plain", sha256="a" * 64, size=4))
+    context = AsyncBuildContext(client, AsyncMemoryStore(), LocalContext.from_dir(tmp_path), session_id="build")
+    loop = asyncio.get_running_loop()
+    loop_thread = get_ident()
+    started = asyncio.Event()
+    release = Event()
+    buffers = []
+    worker_threads = []
+
+    def archive_buffer():
+        buffer = io.BytesIO()
+        buffers.append(buffer)
+        worker_threads.append(get_ident())
+        if len(buffers) == 2:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(timeout=5)
+        return buffer
+
+    monkeypatch.setattr(context, "create_archive_buffer", archive_buffer)
+    content, info = root_archive()
+    task = asyncio.create_task(stage_archive_async(context, content, info, "/", None))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        assert all(thread != loop_thread for thread in worker_threads)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        assert all(not buffer.closed for buffer in buffers)
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert len(buffers) == 2
+    assert all(buffer.closed for buffer in buffers)
+    assert not content.closed
+    assert len(client.calls_for("ensure_file")) == 1
 
 
 def test_outgoing_archive_limit_counts_root_header():

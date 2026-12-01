@@ -232,8 +232,9 @@ remote uploads or images.
 
 Override the synchronous `create_archive_buffer` hook on `BuildContext` or
 `AsyncBuildContext` through the builder's `context_class` to remove temporary host
-files. This example keeps archives in memory, so memory consumption can grow with
-archive size:
+files. Async builds can call this factory on a worker thread. Its streams
+must support sequential use across threads. This example keeps archives in memory,
+so memory consumption can grow with archive size:
 
 <!-- name: test_memory_archive_context -->
 

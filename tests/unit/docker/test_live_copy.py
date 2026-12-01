@@ -91,6 +91,16 @@ async def test_normalized_tar_live_unpack_and_signal_before_commit(live_copy, tm
     assert not client.calls_for("cancel_operation")
 
 
+async def test_copy_directory_to_root_exports_once_and_uploads_only_parts(live_copy, tmp_path):
+    client, builder, uploaded = live_copy
+    (tmp_path / "Dockerfile").write_text("FROM base\nCOPY --from=source /source /\n")
+
+    assert await build(builder, tmp_path) == "image-op-1"
+    assert uploaded == [b"data"]
+    assert len(client.calls_for("inspect_image_archive")) == 1
+    assert "/tool" in client.calls_for("spawn_instance")[0].kwargs["files"]
+
+
 async def test_copy_cache_accepts_intentional_sleep_exit_and_checks_image(live_copy, tmp_path):
     client, builder, uploaded = live_copy
     first = await build(builder, tmp_path)
@@ -210,10 +220,11 @@ async def test_regular_file_uses_raw_attachment_and_file_spec(live_copy, tmp_pat
     assert (file.uid, file.gid, file.mode) == ((12, 34, "0700") if overrides else (1234, 2345, "0751"))
     assert await build(builder, tmp_path) == first
     assert len(uploaded) == len(client.calls_for("spawn_instance")) == 1
-    (tmp_path / "Dockerfile").write_text(f"FROM base\nCOPY --from=source {flags}/tool /elsewhere\n")
+    (tmp_path / "Dockerfile").write_text(f"FROM base\nCOPY --from=source {flags}/tool /\n")
     await build(builder, tmp_path)
     assert len(uploaded) == len(client.calls_for("inspect_image_download_stream")) == 1
-    assert "/elsewhere" in client.calls_for("spawn_instance")[-1].kwargs["files"]
+    (applied,) = client.calls_for("apply_instance_file")
+    assert applied.args[1:] == ("archive", "/tool")
 
 
 async def test_overrides_run_after_unpack_before_stop_and_only_touch_archive_entries(live_copy, tmp_path):

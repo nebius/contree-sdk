@@ -15,6 +15,7 @@ from contree_client.models import FileItem
 
 from contree_sdk.exceptions import DockerBuildError
 from contree_sdk.execution import RunRequest
+from contree_sdk.file_io import run_file_io
 from contree_sdk.session.cleanup import owned_async_operation, owned_operation
 from contree_sdk.session.contracts import AsyncOperationContract, OperationContract
 
@@ -74,6 +75,7 @@ def archive_parts(
     Override ``BuildContext.create_archive_buffer`` or its async counterpart
     through ``context_class`` to provide another seekable stream. See the
     building-images guide for a replacement example. Input streams remain borrowed.
+    The async builder advances and closes root splits in worker threads.
 
     Yields:
         Upload streams valid until the next iteration, or deferred links.
@@ -119,6 +121,7 @@ def archive_parts(
             ):
                 write_subtree(source, subtree, members, metadata)
                 child_info = rewrite_image_archive(subtree, prepared)
+                # Docker rejects a directory merge over a symlink such as /bin during COPY into /.
                 yield from archive_parts(
                     prepared, child_info, "/" + root, owner, preserve_root=False, buffer_factory=buffer_factory
                 )
@@ -211,15 +214,22 @@ async def stage_archive_async(
     parts = archive_parts(
         content, info, path, owner, preserve_root=preserve_root, buffer_factory=ctx.create_archive_buffer
     )
+    split_root = path == "/"
     try:
-        for part in parts:
+        while True:
+            part = await run_file_io(next, parts, None) if split_root else next(parts, None)
+            if part is None:
+                break
             if isinstance(part, StagedLink):
                 ctx.archives.append(part)
             else:
                 stored = await ctx.client.ensure_file(part.content)
                 record_upload(ctx, part, str(stored.uuid), str(stored.sha256))
     finally:
-        parts.close()
+        if split_root:
+            await run_file_io(parts.close)
+        else:
+            parts.close()
 
 
 def transfer_request(ctx: BuildContext | AsyncBuildContext, pending: list[PendingFile]) -> RunRequest:

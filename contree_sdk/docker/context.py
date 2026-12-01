@@ -541,6 +541,9 @@ class AsyncBuildContext:
         this hook through ``context_class`` with BytesIO or another seekable
         stream to remove temporary host files; see the building-images guide.
 
+        The builder can call this hook on a worker thread. The stream must
+        support sequential use across threads.
+
         Returns:
             A new binary stream owned by the calling preparation scope.
 

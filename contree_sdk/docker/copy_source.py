@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import posixpath
 import tarfile
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from functools import partial
 from typing import IO, cast
@@ -127,12 +128,19 @@ def export_source(
 ) -> CopySource:
     namespace = ctx.cache_namespace(SOURCE_CACHE_NAMESPACE)
     fingerprint = f"{image}:{path}:normalized-archive:mode={mode_override}"
-    cached = lookup_result(ctx.store, namespace, fingerprint) if prepared is None else None
-    if cached is not None and ctx.client.check_file_exists(cast("str", cached["sha256"])):
+    cached = lookup_result(ctx.store, namespace, fingerprint)
+    if (
+        cached is not None
+        and (prepared is None or cached["is_dir"] is False)
+        and ctx.client.check_file_exists(cast("str", cached["sha256"]))
+    ):
         return CopySource.from_data(cached)
     try:  # noqa: PLW0717 - translate source metadata and streaming failures together
         info, source_path = inspect_source(ctx, image, path)
-        with ctx.create_archive_buffer() as buffer, ctx.create_archive_buffer() as normalized:
+        with (
+            ctx.create_archive_buffer() as buffer,
+            ctx.create_archive_buffer() if prepared is None else nullcontext(prepared) as normalized,
+        ):
             chunks = (
                 ctx.client.inspect_image_archive(image, source_path, compressed=False)
                 if info.is_dir
@@ -142,13 +150,9 @@ def export_source(
                 buffer.write(chunk)
             buffer.seek(0)
             archive_info = (
-                rewrite_image_archive(
-                    buffer, prepared if prepared is not None else normalized, mode_override=mode_override
-                )
-                if info.is_dir
-                else None
+                rewrite_image_archive(buffer, normalized, mode_override=mode_override) if info.is_dir else None
             )
-            if prepared is not None:
+            if info.is_dir and prepared is not None:
                 return replace(info, archive_info=archive_info)
             uploaded = ctx.client.ensure_file(normalized if info.is_dir else buffer)
     except NotFoundError:
@@ -171,12 +175,19 @@ async def export_source_async(
 ) -> CopySource:
     namespace = ctx.cache_namespace(SOURCE_CACHE_NAMESPACE)
     fingerprint = f"{image}:{path}:normalized-archive:mode={mode_override}"
-    cached = await async_lookup_result(ctx.store, namespace, fingerprint) if prepared is None else None
-    if cached is not None and await ctx.client.check_file_exists(cast("str", cached["sha256"])):
+    cached = await async_lookup_result(ctx.store, namespace, fingerprint)
+    if (
+        cached is not None
+        and (prepared is None or cached["is_dir"] is False)
+        and await ctx.client.check_file_exists(cast("str", cached["sha256"]))
+    ):
         return CopySource.from_data(cached)
     try:  # noqa: PLW0717 - translate source metadata and streaming failures together
         info, source_path = await inspect_source_async(ctx, image, path)
-        with ctx.create_archive_buffer() as buffer, ctx.create_archive_buffer() as normalized:
+        with (
+            ctx.create_archive_buffer() as buffer,
+            ctx.create_archive_buffer() if prepared is None else nullcontext(prepared) as normalized,
+        ):
             chunks = (
                 ctx.client.inspect_image_archive(image, source_path, compressed=False)
                 if info.is_dir
@@ -190,14 +201,14 @@ async def export_source_async(
                     partial(
                         rewrite_image_archive,
                         buffer,
-                        prepared if prepared is not None else normalized,
+                        normalized,
                         mode_override=mode_override,
                     )
                 )
                 if info.is_dir
                 else None
             )
-            if prepared is not None:
+            if info.is_dir and prepared is not None:
                 return replace(info, archive_info=archive_info)
             uploaded = await ctx.client.ensure_file(normalized if info.is_dir else buffer)
     except NotFoundError:
