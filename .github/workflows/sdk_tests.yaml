@@ -95,6 +95,32 @@ jobs:
           if-no-files-found: error
           retention-days: 28
 
+      - name: Check installed SDK and CLI with base dependencies
+        env:
+          BASE_VENV: ${{ runner.temp }}/contree-base
+          CONTREE_NO_UPDATE_CHECK: "1"
+          CONTREE_HOME: ${{ runner.temp }}/contree-cli
+        run: |
+          uv venv --python "${{ matrix.python-version }}" "$BASE_VENV"
+          uv pip install --python "$BASE_VENV/bin/python" dist/*.${{ matrix.format }}
+          cd "$RUNNER_TEMP"
+          "$BASE_VENV/bin/python" - <<'PY'
+          from contextlib import ExitStack
+          from importlib.util import find_spec
+
+          from contree_client.http import ContreeClient
+          from contree_sdk.cli.client import CliClient
+          from contree_sdk.connection import ConnectionConfig
+
+          assert find_spec("httpx") is None
+          assert issubclass(CliClient, ContreeClient)
+          with ExitStack() as stack:
+              config = ConnectionConfig(token="test", url="https://contree.invalid", auth_type="jwt")
+              assert isinstance(config.open_sync(stack), ContreeClient)
+          PY
+          "$BASE_VENV/bin/contree" --version
+          "$BASE_VENV/bin/contree" man > /dev/null
+
       - run: uv sync --all-extras
       - run: uv pip uninstall contree-sdk contree-docs
       - run: uv pip install dist/*.${{ matrix.format }}
@@ -110,14 +136,6 @@ jobs:
             exit 1
           fi
           echo "OK: Package installed from built artifact"
-
-      - name: Check installed CLI and packaged manual
-        env:
-          CONTREE_NO_UPDATE_CHECK: "1"
-          CONTREE_HOME: ${{ runner.temp }}/contree-cli
-        run: |
-          .venv/bin/contree --version
-          .venv/bin/contree man > /dev/null
 
       - name: Run pytest
         run: |

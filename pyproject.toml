@@ -18,7 +18,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "contree-client[httpx]>=0.6.0",
+    "contree-client>=0.6.0",
     "typing-extensions; python_version < '3.11'",
 ]
 
@@ -44,6 +44,7 @@ dev = [
     "langchain-tests>=1.1.9; python_version >= '3.11'",
     "contree-sdk[langchain]",
     "contree-sdk[async]",
+    "contree-sdk[httpx]",
 
     # for format+checks
     "markdown-pytest[async]>=0.6.6",
@@ -60,6 +61,11 @@ langchain = [
 harbor = [
     "harbor>=0.22,<0.23; python_version >= '3.12'",
     "aiosqlite>=0.20; python_version >= '3.12'",
+    "contree-sdk[httpx]; python_version >= '3.12'",
+]
+
+httpx = [
+    "contree-client[httpx]",
 ]
 
 docs = [

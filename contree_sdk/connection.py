@@ -102,7 +102,7 @@ class ConnectionConfig:
             return cast("ContreeSyncClient", self.client)
         client_type = cast("type[ContreeSyncClient] | None", self.client_type)
         if client_type is None:
-            from contree_client.httpx import ContreeClient
+            from contree_client.sync import ContreeClient
 
             client_type = ContreeClient
         kwargs: dict[str, Any] = {"retry": RetryPolicy(), **self.client_kwargs}

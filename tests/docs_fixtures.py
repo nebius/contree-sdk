@@ -117,7 +117,6 @@ def doc_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> DocumentationAPI
     for path, client in [
         ("contree_client.sync.ContreeClient", api.sync),
         ("contree_client.asyncio.ContreeAsyncClient", api.async_client),
-        ("contree_client.httpx.ContreeClient", api.sync),
         ("contree_client.aiohttp.ContreeAsyncClient", api.async_client),
     ]:
         factory = Mock(return_value=client)
@@ -202,7 +201,6 @@ def lazy_api(doc_api: DocumentationAPI, monkeypatch: pytest.MonkeyPatch) -> Docu
     for path, client in [
         ("contree_client.sync.ContreeClient", doc_api.sync),
         ("contree_client.asyncio.ContreeAsyncClient", doc_api.async_client),
-        ("contree_client.httpx.ContreeClient", doc_api.sync),
         ("contree_client.aiohttp.ContreeAsyncClient", doc_api.async_client),
     ]:
         factory = Mock(return_value=client)
@@ -301,7 +299,6 @@ def stdin_api(doc_api: DocumentationAPI, monkeypatch: pytest.MonkeyPatch) -> Doc
     for path, client in [
         ("contree_client.sync.ContreeClient", doc_api.sync),
         ("contree_client.asyncio.ContreeAsyncClient", doc_api.async_client),
-        ("contree_client.httpx.ContreeClient", doc_api.sync),
         ("contree_client.aiohttp.ContreeAsyncClient", doc_api.async_client),
     ]:
         factory = Mock(return_value=client)

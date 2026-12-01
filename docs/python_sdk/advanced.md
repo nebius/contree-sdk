@@ -268,8 +268,13 @@ stops the VM and can return the same image UUID if files have not changed.
 | `file_transfer`               | Replace file I/O; a cached transfer wraps it using the same Store.                                                                                                                                                          |
 | `session_kwargs`              | Additional constructor arguments for the selected session class, including lazy snapshot options. Factory-managed arguments take priority over duplicates in this mapping.                                                  |
 | `client`                      | Borrow an already configured client. Cannot be combined with connection settings or `client_type`.                                                                                                                          |
-| `client_type`                 | Select a contree-client class. Defaults are HTTPX for sync and aiohttp for async.                                                                                                                                           |
+| `client_type`                 | Select a contree-client class. The sync factory selects a transport automatically. The async factory uses aiohttp.                                                                                                          |
 | Other keyword arguments       | Forwarded unchanged to the client constructor through `from_profile`, including `timeout`, `retry`, `identity`, TLS and backend-specific settings. Credentials follow {ref}`sandbox-connection`; use `url`, not `base_url`. |
+
+The sync factory uses `contree_client.sync` to select an installed adapter.
+It uses the standard library's `http.client` when no optional adapter is available.
+To select HTTPX explicitly, install `contree-sdk[httpx]` and pass
+`client_type=contree_client.httpx.ContreeClient`.
 
 Sandbox, image import, and image build helpers use `contree_client.RetryPolicy()`
 for clients they create. Pass `retry=RetryPolicy(...)` to customize the policy,

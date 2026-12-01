@@ -8,10 +8,10 @@ from copy import copy
 from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, distribution
 
-from contree_client.httpx import ContreeClient as HttpxClient
 from contree_client.models import OperationResponse
 from contree_client.profiles import AUTH_TYPE_IAM, Profile
 from contree_client.runtime import RequestSpec, ResponseData, RetryPolicy
+from contree_client.sync import ContreeClient as SyncClient
 
 
 def cli_version() -> str:
@@ -39,7 +39,8 @@ request_deadline: ContextVar[float | None] = ContextVar("request_deadline", defa
 CLI_USER_AGENT = f"{CLI_IDENTITY} Python/{'.'.join(map(str, sys.version_info))} {platform.platform()} "
 
 
-class CliClient(HttpxClient):
+# The client module selects the concrete base class at runtime.
+class CliClient(SyncClient):  # ty: ignore[unsupported-base]
     def call(self, spec: RequestSpec) -> ResponseData:
         deadline = request_deadline.get()
         if deadline is not None and (spec.deadline is None or spec.deadline > deadline):
@@ -57,7 +58,7 @@ class CliClient(HttpxClient):
         # Borrow the open transport while the observer uses its own retry policy.
         observer = copy(self)
         observer.retry = WAIT_RETRY
-        return HttpxClient.wait_operation(
+        return SyncClient.wait_operation(
             observer, operation_id, timeout=timeout, follow_events=follow_events, idle_timeout=idle_timeout
         )
 

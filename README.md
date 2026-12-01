@@ -15,6 +15,10 @@ pip install -e .
 pip install -e ".[async]"
 ```
 
+The SDK and CLI select a synchronous transport from the installed client
+adapters. A clean base installation uses the standard library's `http.client`.
+Install `contree-sdk[httpx]` to add the HTTPX adapter.
+
 ## Use the command line
 
 Installing this checkout also installs the `contree` command.

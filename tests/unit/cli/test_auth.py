@@ -6,14 +6,15 @@ from contextvars import copy_context
 from typing import Any
 from unittest.mock import patch
 
-import httpx
 import pytest
 from contree_client import operations
+from contree_client.exceptions import APIConnectionError, APIStatusError
 from contree_client.models import WhoAmIResponse
-from contree_client.runtime import ResponseData
+from contree_client.runtime import RequestSpec, ResponseData
 
 from contree_sdk.cli import FORMATTER
 from contree_sdk.cli.__main__ import main
+from contree_sdk.cli.client import CliClient
 from contree_sdk.cli.commands.auth import (
     AuthArgs,
     ProfilesArgs,
@@ -428,25 +429,28 @@ class TestAuthProfiles:
         for name in expected:
             config[name] = Profile(name=name, token="test", url=f"https://{name}.example")
 
-        def respond(request, **kwargs):
-            name = request.url.host.split(".")[0]
+        requests = []
+
+        def respond(client: CliClient, request: RequestSpec) -> ResponseData:
+            requests.append((client.base_url, request.path))
+            name = client.base_url.removeprefix("https://").split(".")[0]
             if name == "down":
-                raise httpx.ConnectError("unreachable")
+                raise APIConnectionError("unreachable")
             if name == "slow":
-                raise httpx.ReadTimeout("timed out")
+                raise APIConnectionError("timed out", timed_out=True)
             if name == "busy":
-                return httpx.Response(503, request=request)
-            return httpx.Response(200, content=whoami_body(), request=request)
+                raise APIStatusError(503, "busy")
+            return ResponseData(status=200, headers={}, body=whoami_body())
 
         monkeypatch.setenv("CONTREE_NO_UPDATE_CHECK", "1")
         monkeypatch.setattr("contree_sdk.cli.__main__.setup_logging", lambda level: None)
         monkeypatch.setattr(sys, "argv", ["contree", "-c", str(config.path), "-o", "json", "auth", "ls"])
-        with patch.object(httpx.Client, "send", side_effect=respond) as send, pytest.raises(SystemExit) as result:
+        monkeypatch.setattr(CliClient, "request", respond)
+        with pytest.raises(SystemExit) as result:
             main()
 
         assert result.value.code == 0
-        urls = [str(call.args[0].url) for call in send.call_args_list]
-        assert sorted(urls) == sorted(f"https://{name}.example/v1/whoami" for name in expected)
+        assert sorted(requests) == sorted((f"https://{name}.example", "/whoami") for name in expected)
         rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
         assert {row["name"]: row["status"] for row in rows} == expected
 
