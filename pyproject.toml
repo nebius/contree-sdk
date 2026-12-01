@@ -22,6 +22,9 @@ dependencies = [
     "typing-extensions; python_version < '3.11'",
 ]
 
+[project.scripts]
+contree = "contree_sdk.cli.__main__:main"
+
 [project.optional-dependencies]
 async = [
     "aiosqlite>=0.20",
@@ -91,6 +94,7 @@ only-include = [
 ]
 
 [tool.hatch.build]
+exclude = ["/contree_sdk/cli/ruff.toml"]
 only-packages = true
 
 [tool.ruff]
