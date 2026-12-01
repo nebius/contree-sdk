@@ -180,11 +180,14 @@ The import cache maps a registry source to its imported ConTree image UUID.
 A repeated call with the same source, requested ConTree tag, and credentials
 returns that UUID without another registry import. If `tag=` is supplied, the
 helper reapplies it to the cached image. The image itself stays on the ConTree
-server; the local cache contains only its UUID.
+server; the local cache contains only its UUID and does not retain the remote image.
+Before reuse, the helper checks that the image is available. If it is missing,
+the helper imports it again and updates the cache. Other errors from the check
+propagate to the caller.
 
 Records expire after one hour by default. Pass `cache_ttl=None` to disable
-expiration. A moved registry tag still returns the cached image until expiration
-or an explicit refresh with `no_cache=True`. Keep cached images available on the server.
+expiration. While the cached image remains available, a moved registry tag still
+returns that image until expiration or an explicit refresh with `no_cache=True`.
 
 Records are stored in `$XDG_CACHE_HOME/contree/images.sqlite3`, or
 `~/.cache/contree/images.sqlite3` when XDG is unset. Connections and registry

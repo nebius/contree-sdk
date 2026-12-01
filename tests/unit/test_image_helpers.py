@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from contree_client.exceptions import APIConnectionError, PermissionDeniedError
 from contree_client.models import (
     DirectoryList,
     FileResponse,
@@ -116,6 +117,37 @@ async def test_import_default_cache_persists_across_calls(mode, api, profile, tm
     assert first.opened == first.closed == second.opened == second.closed == 1
     assert (tmp_path / "xdg/contree/images.sqlite3").is_file()
     assert b"secret" not in (tmp_path / "xdg/contree/images.sqlite3").read_bytes()
+
+
+async def test_import_refreshes_missing_cached_image(mode, api, profile):
+    helper = async_import_image if mode else sync_import_image
+    await invoke(helper, "alpine:latest", profile=profile, client_type=api, cache_ttl=None)
+    client = api.from_profile(profile)
+    client.mocks["check_image_archive"].clear()
+    client.mock("check_image_archive", False)
+    client.mock("check_image_archive", True)
+    client.mocks["wait_operation"].clear()
+    client.mock("wait_operation", operation_response(result_image_uuid="refreshed"))
+
+    for _ in range(2):
+        assert await invoke(helper, "alpine:latest", client=client, cache_ttl=None) == "refreshed"
+    assert len(client.calls_for("import_image")) == 1
+
+
+@pytest.mark.parametrize(
+    "error", [PermissionDeniedError(403, "denied"), APIConnectionError("offline")], ids=["forbidden", "connection"]
+)
+async def test_import_cache_check_error_does_not_trigger_import(mode, api, profile, error):
+    helper = async_import_image if mode else sync_import_image
+    await invoke(helper, "alpine:latest", profile=profile, client_type=api, cache_ttl=None)
+    client = api.from_profile(profile)
+    client.mocks["check_image_archive"].clear()
+    client.mock("check_image_archive", error=error)
+
+    with pytest.raises(type(error)) as raised:
+        await invoke(helper, "alpine:latest", client=client, cache_ttl=None)
+    assert raised.value is error
+    assert not client.calls_for("import_image")
 
 
 @pytest.mark.parametrize(

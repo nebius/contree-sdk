@@ -102,6 +102,7 @@ def sync_import_image(  # noqa: PLR0913 - explicit connection and import options
     Registry names such as alpine:latest and docker:// URLs are accepted. Pass
     ImageImportRegistry for registry credentials. Results are cached for one
     hour by default; cache_ttl=None keeps results without expiration.
+    Cached images are checked before reuse; missing images are imported again.
     no_cache=True imports again and refreshes the cached result.
     A requested tag is reapplied on cache hits. Timeout or interruption after
     submission requests cancellation of the import operation. Import failure or
@@ -143,7 +144,7 @@ def sync_import_image(  # noqa: PLR0913 - explicit connection and import options
         if not no_cache:
             record = lookup_result(active_store, namespace, key)
             cached = None if record is None else record.get("image_uuid")
-            if isinstance(cached, str) and cached:
+            if isinstance(cached, str) and cached and active_client.check_image_archive(cached, "/"):
                 if tag is not None:
                     active_client.update_image_tag(cached, tag)
                 return cached
@@ -183,6 +184,7 @@ async def async_import_image(  # noqa: PLR0913 - explicit connection and import 
     Registry names such as alpine:latest and docker:// URLs are accepted. Pass
     ImageImportRegistry for registry credentials. Results are cached for one
     hour by default; cache_ttl=None keeps results without expiration.
+    Cached images are checked before reuse; missing images are imported again.
     no_cache=True imports again and refreshes the cached result.
     A requested tag is reapplied on cache hits. Timeout or interruption after
     submission requests cancellation of the import operation. Import failure or
@@ -224,7 +226,7 @@ async def async_import_image(  # noqa: PLR0913 - explicit connection and import 
         if not no_cache:
             record = await async_lookup_result(active_store, namespace, key)
             cached = None if record is None else record.get("image_uuid")
-            if isinstance(cached, str) and cached:
+            if isinstance(cached, str) and cached and await active_client.check_image_archive(cached, "/"):
                 if tag is not None:
                     await active_client.update_image_tag(cached, tag)
                 return cached
