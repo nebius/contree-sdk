@@ -111,6 +111,14 @@ jobs:
           fi
           echo "OK: Package installed from built artifact"
 
+      - name: Check installed CLI and packaged manual
+        env:
+          CONTREE_NO_UPDATE_CHECK: "1"
+          CONTREE_HOME: ${{ runner.temp }}/contree-cli
+        run: |
+          .venv/bin/contree --version
+          .venv/bin/contree man > /dev/null
+
       - name: Run pytest
         run: |
           .venv/bin/python -m pytest \

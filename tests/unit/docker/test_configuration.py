@@ -57,7 +57,7 @@ async def test_run_arguments_are_temporary_and_trailing_env_is_saved(configurati
     assert before.kwargs["env"] == {"SAVED": "value"}
     assert final.kwargs["env"] == {"SAVED": "value", "FINAL": "end"}
     for materialize in (before, final):
-        assert materialize.args[0] == ":"
+        assert materialize.kwargs["command"] == ":"
         assert materialize.kwargs["preserve_env"] is True
         assert materialize.kwargs["preserve_cwd"] is True
         assert (materialize.kwargs["uid"], materialize.kwargs["gid"]) == (0, 0)
@@ -65,11 +65,11 @@ async def test_run_arguments_are_temporary_and_trailing_env_is_saved(configurati
     assert command.kwargs["preserve_env"] is False
     assert command.kwargs["preserve_cwd"] is False
     if run.startswith("["):
-        assert command.args[0] == "echo"
+        assert command.kwargs["command"] == "echo"
         assert command.kwargs["args"] == ["$BUILD_ONLY"]
         assert command.kwargs["shell"] is False
     else:
-        assert command.args[0] == run
+        assert command.kwargs["command"] == run
         assert command.kwargs["shell"] is True
 
 
@@ -94,9 +94,9 @@ async def test_relative_workdir_uses_image_default_and_explicit_root_overrides_i
 
     assert await build(builder, tmp_path) == "image-3"
     probe, child, root = client.calls_for("spawn_instance")
-    assert probe.args[0] == "pwd"
+    assert probe.kwargs["command"] == "pwd"
     assert probe.kwargs["disposable"] is True
-    assert child.args[1] == "base-image"
+    assert child.kwargs["image"] == "base-image"
     assert child.kwargs["cwd"] == "/inherited/child"
     assert root.kwargs["cwd"] == "/"
 
@@ -113,7 +113,7 @@ async def test_from_stage_inherits_environment_and_workdir(configuration_case, t
     assert await build(builder, tmp_path) == "image-3"
     first, child, command = client.calls_for("spawn_instance")
     assert first.kwargs["cwd"] == "/work"
-    assert child.args[1] == "image-1"
+    assert child.kwargs["image"] == "image-1"
     assert child.kwargs["cwd"] == "/work/child"
     assert child.kwargs["env"] == {"SAVED": "value"}
     assert command.kwargs["cwd"] == "/work/child"
@@ -129,7 +129,7 @@ async def test_external_from_seals_previous_env_and_resets_tracked_defaults(conf
     assert await build(builder, tmp_path) == "image-2"
     first, second = client.calls_for("spawn_instance")
     assert first.kwargs["env"] == {"OLD": "value"}
-    assert second.args[1] == "base-image"
+    assert second.kwargs["image"] == "base-image"
     assert second.kwargs["env"] == {"NEW": "value"}
     assert second.kwargs["cwd"] is ...
 
@@ -228,7 +228,7 @@ async def test_old_run_cache_without_image_defaults_is_not_reused(configuration_
     assert legacy.kwargs["preserve_env"] is False
     assert materialize.kwargs["preserve_env"] is True
     assert materialize.kwargs["preserve_cwd"] is True
-    assert command.args[1] == "image-2"
+    assert command.kwargs["image"] == "image-2"
 
 
 async def test_rejected_materialization_commit_does_not_save_defaults_or_tag(configuration_case, tmp_path):
@@ -307,7 +307,7 @@ async def test_custom_metadata_command_and_directory_probe(configuration_case, t
     selected = AsyncBuilder(client) if isinstance(client, ContreeAsyncClient) else Builder(client)
     assert await build(selected, tmp_path) == "image-1"
     (call,) = client.calls_for("spawn_instance")
-    assert call.args[0] == "/save-defaults"
+    assert call.kwargs["command"] == "/save-defaults"
     assert call.kwargs["shell"] is False
     assert call.kwargs["cwd"] == "/injected/child"
     assert call.kwargs["preserve_cwd"] is True
@@ -315,7 +315,7 @@ async def test_custom_metadata_command_and_directory_probe(configuration_case, t
     materializer = OtherMaterialize
     assert await build(selected, tmp_path) == "image-2"
     assert await build(selected, tmp_path) == "image-2"
-    assert [call.args[0] for call in client.calls_for("spawn_instance")] == [
+    assert [call.kwargs["command"] for call in client.calls_for("spawn_instance")] == [
         "/save-defaults",
         "/other-save-defaults",
     ]
@@ -335,7 +335,7 @@ async def test_relative_file_destinations_reuse_inherited_workdir(configuration_
     assert await build(builder, tmp_path) == "image-3"
     assert await build(builder, tmp_path) == "image-3"
     probe, first, second = client.calls_for("spawn_instance")
-    assert probe.args[0] == "pwd"
+    assert probe.kwargs["command"] == "pwd"
     assert probe.kwargs["disposable"] is True
     assert first.kwargs["disposable"] is second.kwargs["disposable"] is False
     assert set(first.kwargs["files"]) == {"/inherited/child"}

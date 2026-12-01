@@ -50,9 +50,10 @@ def test_workflow(doc_api, capsys):
     calls = client.calls_for("spawn_instance")
     assert len(calls) == 2
     assert calls[0].kwargs["files"]["/input.txt"].uuid == "uploaded-file"
-    assert calls[0].args == ("sort /input.txt > /result.txt", "base-image")
-    assert calls[1].args[1] == "image-1"
-    assert calls[1].args[0] == "sort -r /input.txt > /result.txt"
+    assert calls[0].kwargs["command"] == "sort /input.txt > /result.txt"
+    assert calls[0].kwargs["image"] == "base-image"
+    assert calls[1].kwargs["image"] == "image-1"
+    assert calls[1].kwargs["command"] == "sort -r /input.txt > /result.txt"
     assert [call.args for call in client.calls_for("inspect_image_download")] == [
         ("image-2", "/result.txt"),
         ("image-1", "/result.txt"),

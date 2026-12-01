@@ -1,0 +1,5 @@
+extend = "../../pyproject.toml"
+preview = false
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]

@@ -15,6 +15,46 @@ pip install -e .
 pip install -e ".[async]"
 ```
 
+## Use the command line
+
+Installing this checkout also installs the `contree` command.
+
+```bash
+contree --help
+contree auth
+contree -S demo use tag:alpine:latest
+contree -S demo run -- uname -a
+```
+
+By default, each profile uses its own session history. Use the same `-S`
+name across commands to continue a session. Run `contree man` for the
+command reference.
+
+The CLI retries eligible API requests up to five times after the first attempt.
+`contree auth ls` checks each profile once. `contree op wait` waits for completion
+until interrupted. Use `--timeout SECONDS` to set a deadline.
+
+The CLI stores SDK history and CLI selections in two local SQLite files.
+Use persistent storage on the same machine to resume CLI sessions. Ephemeral
+storage loses local history, branch names and the selected position.
+`CONTREE_SESSION_DB` selects the history file. The adjacent `.cli` file
+stores CLI selections and shell history. Profiles that use the same path
+share both files.
+
+To supply a custom `SyncStore` for SDK history, pass a session store factory
+to the CLI entry point. This example borrows a store from the application.
+The default CLI selection database still uses the local path.
+
+```python
+from contree_sdk.cli.__main__ import main
+from contree_sdk.cli.session import SessionStore
+from contree_sdk.store import SyncStore
+
+
+def run_cli(backend: SyncStore) -> None:
+    main(session_store_factory=lambda path, key: SessionStore(path, key, backend=backend))
+```
+
 ## Use a sandbox session
 
 The five tools are `run`, `read_file`, `write_file`, `grep`, and `list_dir`.

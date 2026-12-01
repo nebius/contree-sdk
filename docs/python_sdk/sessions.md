@@ -492,6 +492,11 @@ Even with one continuation, reopening can select a later saved state than the
 one you selected with `rollback()`. Keep the selected node ID for exact resume.
 Independent clients can resume the same node and create separate continuations.
 
+On a saved session, `use_image(image_uuid)` selects a resolved image and
+records the change as a child of the current entry. The new entry retains
+the session defaults and pending files. You can roll back to the previous
+image. Use `await session.use_image(image_uuid)` with an async saved session.
+
 ## What must remain available?
 
 - Keep the SQLite database and access to the same ConTree server and project.
