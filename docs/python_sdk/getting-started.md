@@ -528,8 +528,8 @@ name: test_initialize_snapshot
 ```python
 client = doc_api.sync
 spawns = client.calls_for("spawn_instance")
-assert [call.args[0] for call in spawns] == ["uptime", "uptime"]
-assert [call.args[1] for call in spawns] == ["base-image", "image-1"]
+assert [call.kwargs["command"] for call in spawns] == ["uptime", "uptime"]
+assert [call.kwargs["image"] for call in spawns] == ["base-image", "image-1"]
 assert all(call.kwargs["disposable"] is False for call in spawns)
 assert not client.calls_for("operation_subprocess_create")
 assert capsys.readouterr().out == "up 0 minutes\n\nup 0 minutes\n\n"
@@ -571,8 +571,8 @@ name: test_initialize_snapshot_async
 ```python
 client = doc_api.async_client
 spawns = client.calls_for("spawn_instance")
-assert [call.args[0] for call in spawns] == ["uptime", "uptime"]
-assert [call.args[1] for call in spawns] == ["base-image", "image-1"]
+assert [call.kwargs["command"] for call in spawns] == ["uptime", "uptime"]
+assert [call.kwargs["image"] for call in spawns] == ["base-image", "image-1"]
 assert all(call.kwargs["disposable"] is False for call in spawns)
 assert not client.calls_for("operation_subprocess_create")
 assert capsys.readouterr().out == "up 0 minutes\n\nup 0 minutes\n\n"

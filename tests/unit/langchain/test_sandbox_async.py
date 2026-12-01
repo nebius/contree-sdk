@@ -36,7 +36,7 @@ async def test_execute_serializes_mutations(client, sandbox):
     assert results[1].exit_code == 3
     entries, _ = await sandbox.session.history()
     assert entries[2].parent_id == entries[1].id
-    assert client.calls_for("spawn_instance")[1].args[1] == "first"
+    assert client.calls_for("spawn_instance")[1].kwargs["image"] == "first"
 
 
 async def test_upload_preserves_valid_paths(client, sandbox):

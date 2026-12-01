@@ -139,7 +139,7 @@ with create_sandbox_session(image="tag:alpine:latest", session_type=ContreeSessi
 name: test_save_every_command
 ```python
 spawns = doc_api.sync.calls_for("spawn_instance")
-assert [call.args[1] for call in spawns] == ["base-image", "image-1"]
+assert [call.kwargs["image"] for call in spawns] == ["base-image", "image-1"]
 assert all(call.kwargs["disposable"] is False for call in spawns)
 assert session.image_uuid == "image-2"
 assert capsys.readouterr().out == "ready\n\n"
@@ -175,7 +175,7 @@ async with create_sandbox_session(image="tag:alpine:latest", session_type=Contre
 name: test_save_every_command_async
 ```python
 spawns = doc_api.async_client.calls_for("spawn_instance")
-assert [call.args[1] for call in spawns] == ["base-image", "image-1"]
+assert [call.kwargs["image"] for call in spawns] == ["base-image", "image-1"]
 assert all(call.kwargs["disposable"] is False for call in spawns)
 assert session.image_uuid == "image-2"
 assert capsys.readouterr().out == "ready\n\n"

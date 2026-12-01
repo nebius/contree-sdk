@@ -60,8 +60,8 @@ def test_build_image(doc_api, capsys):
     assert len(calls) == 3
     assert calls[0].kwargs["files"]["/greet.sh"].uuid == "uploaded-file"
     assert calls[0].kwargs["preserve_env"] is True
-    assert "chmod +x /greet.sh" in calls[1].args[0]
-    assert calls[2].args[1] == "image-2"
+    assert "chmod +x /greet.sh" in calls[1].kwargs["command"]
+    assert calls[2].kwargs["image"] == "image-2"
     assert calls[2].kwargs["env"] is ...
     assert client.calls_for("update_image_tag")[0].args == ("image-2", "example/greeter:latest")
     assert capsys.readouterr().out.endswith("hello from a built image\n\n")

@@ -101,7 +101,7 @@ class TestCache:
         assert [event.cache_hit for event in events] == [True, True, False]
         spawns = client.calls_for("spawn_instance")
         assert len(spawns) == 4
-        assert spawns[-1].args[1] == "a-new"
+        assert spawns[-1].kwargs["image"] == "a-new"
 
     async def test_second_identical_build_is_full_cache_hit(self, tmp_path, client: ContreeAsyncClient):
         write_dockerfile(tmp_path, "FROM tag:python:3.11\nRUN echo hi\n")
@@ -346,7 +346,7 @@ class TestEnvWorkdirUser:
         await builder.build(tmp_path, session_id="sess")
 
         call = client.calls_for("spawn_instance")[-1]
-        assert call.args[0] == "su -s /bin/sh -c 'echo hi' 1000"
+        assert call.kwargs["command"] == "su -s /bin/sh -c 'echo hi' 1000"
         assert call.kwargs["env"] == {"FOO": "bar"}
         assert call.kwargs["cwd"] == "/app"
 
@@ -363,7 +363,7 @@ class TestRunSubstitution:
         await builder.build(tmp_path, session_id="sess")
 
         call = client.calls_for("spawn_instance")[0]
-        assert call.args[0] == 'x=hello; echo "$x"'
+        assert call.kwargs["command"] == 'x=hello; echo "$x"'
 
     async def test_declared_arg_reaches_run_env_without_promotion(self, tmp_path, client: ContreeAsyncClient):
         # VERSION is a declared ARG, never promoted via ENV - Docker still exposes it to
@@ -376,7 +376,7 @@ class TestRunSubstitution:
         await builder.build(tmp_path, session_id="sess", build_args={"VERSION": "2.0"})
 
         call = client.calls_for("spawn_instance")[0]
-        assert call.args[0] == "echo $VERSION"
+        assert call.kwargs["command"] == "echo $VERSION"
         assert call.kwargs["env"] == {"VERSION": "2.0"}
 
     async def test_env_takes_priority_over_arg_of_same_name(self, tmp_path, client: ContreeAsyncClient):

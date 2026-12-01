@@ -241,3 +241,14 @@ async def test_change_resources_limits_replaces_and_persists_defaults(session, l
     assert not session.client.calls_for("spawn_instance")
     await call(session, "rollback")
     assert session.resources_limits == InstanceResourcesLimits(cpu=2, memory_mib=2048, max_layer_bytes=1024**3)
+
+
+async def test_use_image_retains_defaults_and_can_be_rolled_back(session):
+    previous = session.tip_id
+    entry = await call(session, "use_image", "next-image", title="tag:base")
+    assert (entry.parent_id, entry.kind, entry.title) == (previous, "use", "tag:base")
+    assert session.image_uuid == "next-image"
+    assert entry.env == session.env == {"A": "session", "B": "kept"}
+    await call(session, "rollback")
+    assert session.tip_id == previous
+    assert session.image_uuid == "base"

@@ -239,7 +239,7 @@ with create_sandbox_session(session_type=ContreeSession, image="tag:alpine:lates
 name: test_executable_upload
 ```python
 call = doc_api.sync.calls_for("spawn_instance")[0]
-assert call.args[0] == "/tool.sh"
+assert call.kwargs["command"] == "/tool.sh"
 assert call.kwargs["files"]["/tool.sh"].mode == "0755"
 assert doc_api.sync.calls_for("ensure_file")[0].args == (b"#!/bin/sh\necho 'script output'\n",)
 assert capsys.readouterr().out == "script output\n\n"
@@ -272,7 +272,7 @@ async with create_sandbox_session(session_type=ContreeAsyncSession, image="tag:a
 name: test_executable_upload_async
 ```python
 call = doc_api.async_client.calls_for("spawn_instance")[0]
-assert call.args[0] == "/tool.sh"
+assert call.kwargs["command"] == "/tool.sh"
 assert call.kwargs["files"]["/tool.sh"].mode == "0755"
 assert doc_api.async_client.calls_for("ensure_file")[0].args == (b"#!/bin/sh\necho 'script output'\n",)
 assert capsys.readouterr().out == "script output\n\n"

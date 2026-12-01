@@ -137,7 +137,7 @@ async def test_commands_save_by_default_and_continue_from_result(session, method
             await call(session, "wait_operation", result.uuid)
 
     calls = session.client.calls_for("spawn_instance")
-    assert [item.args[1] for item in calls] == ["base", image_uuid]
+    assert [item.kwargs["image"] for item in calls] == ["base", image_uuid]
     assert all(item.kwargs["disposable"] is False for item in calls)
     entries, _ = await call(session, "history")
     assert len(entries) == 3
