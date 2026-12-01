@@ -1,5 +1,6 @@
 import asyncio
 import io
+import stat
 import tarfile
 from collections.abc import AsyncIterator
 
@@ -19,6 +20,7 @@ def client() -> ContreeAsyncClient:
     client = ContreeAsyncClient()
     client.mock("resolve_image", "img-uuid-0")
     client.mock("check_image_archive", True)
+    client.mock("inspect_image_list", DirectoryList(path="/", files=[]))
     client.mock("check_file_exists", True)
     return client
 
@@ -217,7 +219,8 @@ class TestCopy:
         call = client.calls_for("spawn_instance")[0]
         files = call.kwargs["files"]
         assert files["/app.py"].uuid == "file-uuid-1"
-        assert files["/app.py"].mode == "0644"
+        expected_mode = stat.S_IMODE((tmp_path / "app.py").stat().st_mode)
+        assert files["/app.py"].mode == f"{expected_mode:04o}"
 
 
 class TestMultistage:
@@ -342,7 +345,7 @@ class TestEnvWorkdirUser:
         builder = ContreeAsyncDockerBuilder(client, store=AsyncMemoryStore())
         await builder.build(tmp_path, session_id="sess")
 
-        call = client.calls_for("spawn_instance")[0]
+        call = client.calls_for("spawn_instance")[-1]
         assert call.args[0] == "su -s /bin/sh -c 'echo hi' 1000"
         assert call.kwargs["env"] == {"FOO": "bar"}
         assert call.kwargs["cwd"] == "/app"

@@ -167,6 +167,11 @@ cancellation and preserves the factory error.
 was passed explicitly. Constructor-time factories must not depend on attributes
 that a subclass initializes after `super().__init__()`.
 
+`RunRequest.preserve_env` and `RunRequest.preserve_cwd` default to `False`.
+For retained executions, `preserve_cwd=True` saves the resolved initial directory
+in the resulting image. A later `cd` inside the command does not change that default.
+Both flags configure VM startup; lazy sessions reject `True` on individual commands.
+
 ## Choose what to override
 
 | Requirement                                | Extension boundary                                             |
@@ -333,11 +338,12 @@ with pytest.raises(ValueError, match="requires"):
 assert BuildMode(value="release").serialize() == "BUILDMODE release"
 (tmp_path / "Dockerfile").write_text("FROM base\nBUILDMODE release\nRUN echo hi\n")
 doc_api.complete()
+doc_api.complete()
 with SyncMemoryStore() as store:
     for _ in range(2):
         assert (
             ContreeDockerBuilder(doc_api.sync, parser=make_parser(), store=store).build(tmp_path, session_id="dialect")
-            == "image-1"
+            == "image-2"
         )
 
 async with AsyncMemoryStore() as store:
@@ -346,11 +352,11 @@ async with AsyncMemoryStore() as store:
             await ContreeAsyncDockerBuilder(doc_api.async_client, parser=make_parser(), store=store).build(
                 tmp_path, session_id="dialect"
             )
-            == "image-1"
+            == "image-2"
         )
 
 for client in (doc_api.sync, doc_api.async_client):
-    assert len(client.calls_for("spawn_instance")) == 1
+    assert len(client.calls_for("spawn_instance")) == 2
     assert client.calls_for("spawn_instance")[0].kwargs["env"] == {"BUILD_MODE": "release"}
 ```
 -->

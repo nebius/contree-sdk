@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from contree_client.models import FileResponse
+from contree_client.models import DirectoryList, FileResponse
 from contree_client.testing import ContreeAsyncClient, ContreeClient
 
 from contree_sdk.docker import ContreeAsyncDockerBuilder, ContreeDockerBuilder
@@ -121,6 +121,7 @@ async def test_shared_layer_store_does_not_reuse_another_server_image(tmp_path, 
     for endpoint in ("https://one.invalid", "https://two.invalid"):
         client = (ContreeAsyncClient if asynchronous else ContreeClient)(base_url=endpoint)
         client.mock("resolve_image", "same-base-uuid")
+        client.mock("inspect_image_list", DirectoryList(path="/", files=[]))
         client.mock("ensure_file", FileResponse(uuid="file", sha256="hash", size=4))
         client.mock("spawn_instance", spawn_response())
         mock_completion(client, operation_response(result_image_uuid="result", exit_code=0))

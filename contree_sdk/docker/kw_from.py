@@ -13,7 +13,7 @@ from contree_sdk.session.base import require_str
 
 from .context import AsyncBuildContext, BuildContext, resolve_stage_ref
 from .keyword import DockerKeyword
-from .kw_run import RunKeyword
+from .kw_run import MaterializeKeyword
 
 
 DOCKER_HUB = "docker.io"
@@ -51,13 +51,18 @@ class FromKeyword(DockerKeyword):
             seal_stage(ctx)
         ctx.current_stage_alias = self.alias
         ctx.env.clear()
-        ctx.workdir = "/"
+        ctx.workdir = ""
         ctx.user = ""
 
         ref = ctx.substitute(self.image_ref)
         image_uuid = resolve_stage_ref(ctx, ref)
         if image_uuid is None:
             image_uuid = resolve_or_import(ctx, ref)
+        else:
+            stage = str(int(ref)) if ref.isdigit() else ref
+            env, ctx.workdir = ctx.stage_settings.get(stage, ({}, ""))
+            ctx.env = dict(env)
+        ctx.remember_metadata()
 
         from_hash = hashlib.sha256(ctx.cache_namespace(f"FROM:{image_uuid}").encode()).hexdigest()
         branch_name = f"layer:{from_hash}"
@@ -75,13 +80,18 @@ class FromKeyword(DockerKeyword):
             await seal_stage_async(ctx)
         ctx.current_stage_alias = self.alias
         ctx.env.clear()
-        ctx.workdir = "/"
+        ctx.workdir = ""
         ctx.user = ""
 
         ref = ctx.substitute(self.image_ref)
         image_uuid = resolve_stage_ref(ctx, ref)
         if image_uuid is None:
             image_uuid = await resolve_or_import_async(ctx, ref)
+        else:
+            stage = str(int(ref)) if ref.isdigit() else ref
+            env, ctx.workdir = ctx.stage_settings.get(stage, ({}, ""))
+            ctx.env = dict(env)
+        ctx.remember_metadata()
 
         from_hash = hashlib.sha256(ctx.cache_namespace(f"FROM:{image_uuid}").encode()).hexdigest()
         branch_name = f"layer:{from_hash}"
@@ -96,36 +106,26 @@ class FromKeyword(DockerKeyword):
 
 
 def seal_stage(ctx: BuildContext) -> None:
-    """Close the stage in progress before the next FROM starts.
-
-    Pending files exist only as attachments for a future RUN, so a stage
-    that ends with COPY/ADD is committed through the same trivial closer
-    used by builder finalization; the sealed image then becomes addressable
-    via `COPY --from=<alias|index>`.
-    """
-    if ctx.pending:
-        # Sealing just commits already-uploaded files; it must run as root
-        # regardless of the stage's active USER.
-        saved_user = ctx.user
-        ctx.user = ""
-        try:
-            ctx.execute_directive(RunKeyword(parts=(":",), shell_form=True))
-        finally:
-            ctx.user = saved_user
+    """Save pending files and defaults before making a stage available to FROM/COPY."""
+    if ctx.pending or ctx.archives or ctx.metadata_changed():
+        ctx.execute_directive(MaterializeKeyword())
+    settings = (dict(ctx.env), ctx.workdir)
+    ctx.stage_settings[str(len(ctx.stage_images))] = settings
     ctx.stage_images.append(ctx.last_image)
+    if ctx.current_stage_alias and not ctx.current_stage_alias.isdigit():
+        ctx.stage_settings[ctx.current_stage_alias] = settings
     if ctx.current_stage_alias:
         ctx.stages[ctx.current_stage_alias] = ctx.last_image
 
 
 async def seal_stage_async(ctx: AsyncBuildContext) -> None:
-    if ctx.pending:
-        saved_user = ctx.user
-        ctx.user = ""
-        try:
-            await ctx.execute_directive(RunKeyword(parts=(":",), shell_form=True))
-        finally:
-            ctx.user = saved_user
+    if ctx.pending or ctx.archives or ctx.metadata_changed():
+        await ctx.execute_directive(MaterializeKeyword())
+    settings = (dict(ctx.env), ctx.workdir)
+    ctx.stage_settings[str(len(ctx.stage_images))] = settings
     ctx.stage_images.append(ctx.last_image)
+    if ctx.current_stage_alias and not ctx.current_stage_alias.isdigit():
+        ctx.stage_settings[ctx.current_stage_alias] = settings
     if ctx.current_stage_alias:
         ctx.stages[ctx.current_stage_alias] = ctx.last_image
 

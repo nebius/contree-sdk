@@ -1,4 +1,5 @@
 import io
+import stat
 import tarfile
 
 import pytest
@@ -17,6 +18,7 @@ def client() -> ContreeClient:
     client = ContreeClient()
     client.mock("resolve_image", "img-uuid-0")
     client.mock("check_image_archive", True)
+    client.mock("inspect_image_list", DirectoryList(path="/", files=[]))
     client.mock("check_file_exists", True)
     return client
 
@@ -195,7 +197,8 @@ class TestCopy:
         call = client.calls_for("spawn_instance")[0]
         files = call.kwargs["files"]
         assert files["/app.py"].uuid == "file-uuid-1"
-        assert files["/app.py"].mode == "0644"
+        expected_mode = stat.S_IMODE((tmp_path / "app.py").stat().st_mode)
+        assert files["/app.py"].mode == f"{expected_mode:04o}"
 
     def test_chown_chmod(self, tmp_path, client: ContreeClient):
         (tmp_path / "app.sh").write_text("echo hi\n")
@@ -320,7 +323,7 @@ class TestEnvWorkdirUser:
         builder = ContreeDockerBuilder(client, store=SyncMemoryStore())
         builder.build(tmp_path, session_id="sess")
 
-        call = client.calls_for("spawn_instance")[0]
+        call = client.calls_for("spawn_instance")[-1]
         assert call.args[0] == "su -s /bin/sh -c 'echo hi' 1000"
         assert call.kwargs["env"] == {"FOO": "bar"}
         assert call.kwargs["cwd"] == "/app"

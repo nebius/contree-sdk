@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import posixpath
 import tarfile
-import tempfile
-from dataclasses import asdict, dataclass
+from contextlib import nullcontext
+from dataclasses import asdict, dataclass, replace
+from functools import partial
 from typing import IO, cast
 
 from contree_client.exceptions import NotFoundError
 from contree_client.models import DirectoryList
 
 from contree_sdk.exceptions import DockerBuildError
+from contree_sdk.file_io import run_file_io
 from contree_sdk.reuse import async_lookup_result, async_remember_result, lookup_result, remember_result
 from contree_sdk.store import JSONValue
 
+from .archive import ArchiveEntry, ArchiveInfo, rewrite_image_archive
 from .context import AsyncBuildContext, BuildContext
 
 
@@ -33,10 +36,13 @@ class CopySource:
     mode: int = 0o644
     # Relative archive paths and symlink flags, used only for explicit overrides.
     entries: tuple[tuple[str, bool], ...] = ()
+    archive_info: ArchiveInfo | None = None
 
     def data(self) -> dict[str, JSONValue]:
         data = asdict(self)
         data["entries"] = [list(entry) for entry in self.entries]
+        if self.archive_info is not None:
+            data["archive_info"]["entries"] = list(data["archive_info"]["entries"])
         return cast("dict[str, JSONValue]", data)
 
     @classmethod
@@ -51,6 +57,7 @@ class CopySource:
             entries=tuple(
                 (cast("str", item[0]), cast("bool", item[1])) for item in cast("list[list[JSONValue]]", data["entries"])
             ),
+            archive_info=decode_archive_info(data.get("archive_info")),
         )
 
 
@@ -96,15 +103,44 @@ def archive_entries(buffer: IO[bytes]) -> tuple[tuple[str, bool], ...]:
     return tuple(entries)
 
 
-def export_source(ctx: BuildContext, image: str, path: str) -> CopySource:
+def decode_archive_info(data: JSONValue) -> ArchiveInfo | None:
+    if not isinstance(data, dict):
+        return None
+    entries = cast("list[dict[str, JSONValue]]", data["entries"])
+    return ArchiveInfo(
+        bool(data["is_directory"]),
+        tuple(
+            ArchiveEntry(
+                cast("str", item["path"]),
+                cast("int", item["uid"]),
+                cast("int", item["gid"]),
+                cast("int", item["mode"]),
+                cast("bool", item["is_symlink"]),
+                cast("bool", item["is_directory"]),
+            )
+            for item in entries
+        ),
+    )
+
+
+def export_source(
+    ctx: BuildContext, image: str, path: str, *, mode_override: int | None = None, prepared: IO[bytes] | None = None
+) -> CopySource:
     namespace = ctx.cache_namespace(SOURCE_CACHE_NAMESPACE)
-    fingerprint = f"{image}:{path}"
+    fingerprint = f"{image}:{path}:normalized-archive:mode={mode_override}"
     cached = lookup_result(ctx.store, namespace, fingerprint)
-    if cached is not None and ctx.client.check_file_exists(cast("str", cached["sha256"])):
+    if (
+        cached is not None
+        and (prepared is None or cached["is_dir"] is False)
+        and ctx.client.check_file_exists(cast("str", cached["sha256"]))
+    ):
         return CopySource.from_data(cached)
-    try:  # noqa: PLW0717 - translate missing source errors from metadata and streaming
+    try:  # noqa: PLW0717 - translate source metadata and streaming failures together
         info, source_path = inspect_source(ctx, image, path)
-        with tempfile.SpooledTemporaryFile(max_size=SPOOL_MAX_MEMORY) as buffer:
+        with (
+            ctx.create_archive_buffer() as buffer,
+            ctx.create_archive_buffer() if prepared is None else nullcontext(prepared) as normalized,
+        ):
             chunks = (
                 ctx.client.inspect_image_archive(image, source_path, compressed=False)
                 if info.is_dir
@@ -113,36 +149,73 @@ def export_source(ctx: BuildContext, image: str, path: str) -> CopySource:
             for chunk in chunks:
                 buffer.write(chunk)
             buffer.seek(0)
-            entries = archive_entries(buffer) if info.is_dir else ()
-            uploaded = ctx.client.ensure_file(buffer)
+            archive_info = (
+                rewrite_image_archive(buffer, normalized, mode_override=mode_override) if info.is_dir else None
+            )
+            if info.is_dir and prepared is not None:
+                return replace(info, archive_info=archive_info)
+            uploaded = ctx.client.ensure_file(normalized if info.is_dir else buffer)
     except NotFoundError:
         raise DockerBuildError(f"COPY --from: {path} not found in {image}") from None
-    result = CopySource(str(uploaded.uuid), str(uploaded.sha256), info.is_dir, info.uid, info.gid, info.mode, entries)
+    entries = tuple((entry.path, entry.is_symlink) for entry in archive_info.entries) if archive_info else ()
+    result = replace(
+        info, uuid=str(uploaded.uuid), sha256=str(uploaded.sha256), entries=entries, archive_info=archive_info
+    )
     remember_result(ctx.store, namespace, fingerprint, result.data())
     return result
 
 
-async def export_source_async(ctx: AsyncBuildContext, image: str, path: str) -> CopySource:
+async def export_source_async(
+    ctx: AsyncBuildContext,
+    image: str,
+    path: str,
+    *,
+    mode_override: int | None = None,
+    prepared: IO[bytes] | None = None,
+) -> CopySource:
     namespace = ctx.cache_namespace(SOURCE_CACHE_NAMESPACE)
-    fingerprint = f"{image}:{path}"
+    fingerprint = f"{image}:{path}:normalized-archive:mode={mode_override}"
     cached = await async_lookup_result(ctx.store, namespace, fingerprint)
-    if cached is not None and await ctx.client.check_file_exists(cast("str", cached["sha256"])):
+    if (
+        cached is not None
+        and (prepared is None or cached["is_dir"] is False)
+        and await ctx.client.check_file_exists(cast("str", cached["sha256"]))
+    ):
         return CopySource.from_data(cached)
-    try:  # noqa: PLW0717 - translate missing source errors from metadata and streaming
+    try:  # noqa: PLW0717 - translate source metadata and streaming failures together
         info, source_path = await inspect_source_async(ctx, image, path)
-        with tempfile.SpooledTemporaryFile(max_size=SPOOL_MAX_MEMORY) as buffer:
+        with (
+            ctx.create_archive_buffer() as buffer,
+            ctx.create_archive_buffer() if prepared is None else nullcontext(prepared) as normalized,
+        ):
             chunks = (
                 ctx.client.inspect_image_archive(image, source_path, compressed=False)
                 if info.is_dir
                 else ctx.client.inspect_image_download_stream(image, source_path)
             )
             async for chunk in chunks:
-                buffer.write(chunk)
+                await run_file_io(buffer.write, chunk)
             buffer.seek(0)
-            entries = archive_entries(buffer) if info.is_dir else ()
-            uploaded = await ctx.client.ensure_file(buffer)
+            archive_info = (
+                await run_file_io(
+                    partial(
+                        rewrite_image_archive,
+                        buffer,
+                        normalized,
+                        mode_override=mode_override,
+                    )
+                )
+                if info.is_dir
+                else None
+            )
+            if info.is_dir and prepared is not None:
+                return replace(info, archive_info=archive_info)
+            uploaded = await ctx.client.ensure_file(normalized if info.is_dir else buffer)
     except NotFoundError:
         raise DockerBuildError(f"COPY --from: {path} not found in {image}") from None
-    result = CopySource(str(uploaded.uuid), str(uploaded.sha256), info.is_dir, info.uid, info.gid, info.mode, entries)
+    entries = tuple((entry.path, entry.is_symlink) for entry in archive_info.entries) if archive_info else ()
+    result = replace(
+        info, uuid=str(uploaded.uuid), sha256=str(uploaded.sha256), entries=entries, archive_info=archive_info
+    )
     await async_remember_result(ctx.store, namespace, fingerprint, result.data())
     return result

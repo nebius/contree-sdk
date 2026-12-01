@@ -16,7 +16,7 @@ from contree_sdk.store import SyncMemoryStore, SyncStore
 from .context import BUILD_TIMEOUT_DEFAULT, BuildContext, BuildRequest, BuildStepEvent, resolve_build_paths
 from .events import BuildEvent
 from .keyword import DockerKeyword
-from .kw_run import RunKeyword
+from .kw_run import MaterializeKeyword
 from .local_context import LocalContext
 from .parser import DockerfileParser, make_session_key, validate_first_directive
 from .url_fetch import FetchResponse
@@ -181,5 +181,5 @@ class ContreeDockerBuilder:
 
     def finalize(self, context: BuildContext) -> None:
         """Commit pending file attachments through the same directive execution hook."""
-        if context.pending:
-            self.run_step(RunKeyword(parts=(":",), shell_form=True), context)
+        if context.pending or context.archives or context.metadata_changed():
+            self.run_step(MaterializeKeyword(), context)

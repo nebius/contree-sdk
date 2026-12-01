@@ -33,7 +33,7 @@ async def main(client: ContreeAsyncClientBase):
         session = builder.session
         if session is None:
             raise RuntimeError("build produced no session")
-        result = await session.run(shell="/greet.sh", env={"GREETING": "hello from a built image"})
+        result = await session.run(shell="/greet.sh")
         print(result.stdout)
 
 
@@ -50,16 +50,18 @@ def test_build_image(doc_api, capsys):
     import runpy
 
     doc_api.complete()
+    doc_api.complete()
     doc_api.complete(stdout="hello from a built image\n")
     doc_api.async_client.mock("update_image_tag", None)
     runpy.run_path(__file__, run_name="__main__")
 
     client = doc_api.async_client
     calls = client.calls_for("spawn_instance")
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert calls[0].kwargs["files"]["/greet.sh"].uuid == "uploaded-file"
-    assert "chmod +x /greet.sh" in calls[0].args[0]
-    assert calls[1].args[1] == "image-1"
-    assert calls[1].kwargs["env"] == {"GREETING": "hello from a built image"}
-    assert client.calls_for("update_image_tag")[0].args == ("image-1", "example/greeter:latest")
+    assert calls[0].kwargs["preserve_env"] is True
+    assert "chmod +x /greet.sh" in calls[1].args[0]
+    assert calls[2].args[1] == "image-2"
+    assert calls[2].kwargs["env"] is ...
+    assert client.calls_for("update_image_tag")[0].args == ("image-2", "example/greeter:latest")
     assert capsys.readouterr().out.endswith("hello from a built image\n\n")

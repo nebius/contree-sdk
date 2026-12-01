@@ -29,9 +29,7 @@ class EnvKeyword(DockerKeyword):
         return "ENV " + " ".join(f"{key}={value}" for key, value in self.pairs)
 
     def execute(self, ctx: BuildContext) -> None:
-        for key, value in self.pairs:
-            ctx.env[key] = ctx.substitute(value)
+        ctx.env.update({key: ctx.substitute(value) for key, value in self.pairs})
 
     async def execute_async(self, ctx: AsyncBuildContext) -> None:
-        for key, value in self.pairs:
-            ctx.env[key] = ctx.substitute(value)
+        ctx.env.update({key: ctx.substitute(value) for key, value in self.pairs})

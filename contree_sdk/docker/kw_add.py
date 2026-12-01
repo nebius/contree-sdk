@@ -58,7 +58,7 @@ class AddKeyword(DockerKeyword):
         if url_sources:
             sub_dest = ctx.substitute(self.dest)
             if not posixpath.isabs(sub_dest):
-                sub_dest = posixpath.normpath(posixpath.join(ctx.workdir or "/", sub_dest))
+                sub_dest = posixpath.normpath(posixpath.join(ctx.resolve_workdir(), sub_dest))
             stage_urls(
                 ctx,
                 tuple(url_sources),
@@ -80,7 +80,7 @@ class AddKeyword(DockerKeyword):
         if url_sources:
             sub_dest = ctx.substitute(self.dest)
             if not posixpath.isabs(sub_dest):
-                sub_dest = posixpath.normpath(posixpath.join(ctx.workdir or "/", sub_dest))
+                sub_dest = posixpath.normpath(posixpath.join(await ctx.resolve_workdir(), sub_dest))
             await stage_urls_async(
                 ctx,
                 tuple(url_sources),
