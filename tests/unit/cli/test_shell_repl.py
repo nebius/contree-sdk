@@ -14,7 +14,7 @@ from contree_sdk.cli import CLIENT, FORMATTER, SESSION_STORE
 from contree_sdk.cli.output import DefaultFormatter, JSONFormatter, OutputFormatter, TableFormatter
 from contree_sdk.cli.shell.completer import ShellCompleter
 from contree_sdk.cli.shell.parser import build_shell_parser
-from contree_sdk.cli.shell.repl import ContreeShell, intercept_timeout, parse_duration
+from contree_sdk.cli.shell.repl import ANSI_RE, ContreeShell, intercept_timeout, parse_duration
 from tests.unit.cli.conftest import ContreeTestClient
 
 
@@ -777,7 +777,7 @@ class TestHelpBuiltin:
     def test_help_history_prints_builtin(self, capsys):
         shell = _make_shell()
         shell.execute("help history")
-        out = capsys.readouterr().out
+        out = ANSI_RE.sub("", capsys.readouterr().out)
         assert "usage: history" in out.lower()
 
     def test_help_clear_prints_builtin(self, capsys):
@@ -852,7 +852,7 @@ class TestHelpBuiltin:
     def test_help_help_prints_builtin(self, capsys):
         shell = _make_shell()
         shell.execute("help help")
-        out = capsys.readouterr().out
+        out = ANSI_RE.sub("", capsys.readouterr().out)
         assert "usage: help" in out.lower()
 
 
