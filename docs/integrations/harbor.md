@@ -38,6 +38,7 @@ export CONTREE_PROJECT="your-ai-project"
 Environment credentials take priority when both URL and token are set;
 otherwise, the client loads a saved profile. Use `CONTREE_PROFILE=work` to
 select a saved profile when environment credentials are not set.
+Harbor uses the SDK's automatic async transport selection when it creates a client.
 
 See [SDK connection configuration](../python_sdk/getting-started.md#connection-sources)
 for more about credentials, saved profiles, and configuration files.

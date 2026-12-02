@@ -4,6 +4,7 @@ import tarfile
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
+from contree_client import RetryPolicy
 from contree_client.exceptions import ConflictError, TooEarlyError
 from contree_client.models import FileResponse, InstanceResourcesLimits, InstanceResult, InstanceResultState, StreamRepr
 from contree_client.types import ContreeAsyncClient
@@ -355,7 +356,11 @@ async def test_start_reuses_client_for_image_import_and_execution(backend, monke
     import contree_sdk.harbor.environment as module
 
     from_profile = Mock(return_value=client)
-    monkeypatch.setattr(module.HttpxAsyncClient, "from_profile", from_profile)
+    open_client = AsyncMock()
+    close_client = AsyncMock()
+    monkeypatch.setattr("contree_client.asyncio.ContreeAsyncClient.from_profile", from_profile)
+    monkeypatch.setattr(client, "open", open_client)
+    monkeypatch.setattr(client, "close", close_client)
     monkeypatch.setenv("CONTREE_URL", "https://test.invalid")
     monkeypatch.setenv("CONTREE_TOKEN", "test-token")
     monkeypatch.setenv("CONTREE_PROJECT", "test-project")
@@ -378,10 +383,12 @@ async def test_start_reuses_client_for_image_import_and_execution(backend, monke
         assert (await env.exec("true")).return_code == 0
         if from_env:
             from_profile.assert_called_once()
+            assert from_profile.call_args.kwargs["retry"] == RetryPolicy()
         else:
             from_profile.assert_not_called()
     finally:
         await env.stop()
+    assert open_client.await_count == close_client.await_count == int(from_env)
 
 
 async def test_failed_image_import_preserves_error_without_starting_vm(backend, monkeypatch):

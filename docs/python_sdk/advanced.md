@@ -268,11 +268,13 @@ stops the VM and can return the same image UUID if files have not changed.
 | `file_transfer`               | Replace file I/O; a cached transfer wraps it using the same Store.                                                                                                                                                          |
 | `session_kwargs`              | Additional constructor arguments for the selected session class, including lazy snapshot options. Factory-managed arguments take priority over duplicates in this mapping.                                                  |
 | `client`                      | Borrow an already configured client. Cannot be combined with connection settings or `client_type`.                                                                                                                          |
-| `client_type`                 | Select a contree-client class. The sync factory selects a transport automatically. The async factory uses aiohttp.                                                                                                          |
+| `client_type`                 | Select a contree-client class. The sync and async factories select a transport automatically.                                                                                                                               |
 | Other keyword arguments       | Forwarded unchanged to the client constructor through `from_profile`, including `timeout`, `retry`, `identity`, TLS and backend-specific settings. Credentials follow {ref}`sandbox-connection`; use `url`, not `base_url`. |
 
 The sync factory uses `contree_client.sync` to select an installed adapter.
 It uses the standard library's `http.client` when no optional adapter is available.
+The async factory selects an installed adapter through `contree_client.asyncio`.
+Install `contree-sdk[async]` to add the aiohttp adapter.
 To select HTTPX explicitly, install `contree-sdk[httpx]` and pass
 `client_type=contree_client.httpx.ContreeClient`.
 

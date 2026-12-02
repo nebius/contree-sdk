@@ -11,7 +11,6 @@ from functools import cached_property
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
-from contree_client.httpx import ContreeAsyncClient as HttpxAsyncClient
 from contree_client.models import InstanceResourcesLimits, InstanceResultState, StreamRepr
 from contree_client.types import ContreeAsyncClient
 from harbor.environments.base import BaseEnvironment, ExecResult
@@ -143,10 +142,7 @@ class ConTreeEnvironment(BaseEnvironment):
     async def _start(self, force_build: bool) -> None:
         docker_image = self.task_env_config.docker_image
         resources = await self._stack.enter_async_context(owned_resources_async())
-        client = await ConnectionConfig(
-            client=self._contree_client,
-            client_type=HttpxAsyncClient if self._contree_client is None else None,
-        ).open_async(resources)
+        client = await ConnectionConfig(client=self._contree_client).open_async(resources)
         if docker_image and should_use_prebuilt_docker_image(
             self.environment_dir, docker_image=docker_image, force_build=force_build
         ):
