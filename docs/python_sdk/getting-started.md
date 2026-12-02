@@ -240,7 +240,7 @@ Normal context exit saves pending changes. An exception discards changes since
 the last completed snapshot. To save after every command instead, select the
 [session type shown below](#save-after-every-command).
 
-The image tag must exist on your endpoint and provide `sleep`, `sh`, `mkdir`, and
+The image tag must exist on your endpoint and provide `sh`, `mkdir`, and
 `cat`. Replace `tag:alpine:latest` with an available image, or use {doc}`images`
 to prepare one. Configure credentials in {ref}`sandbox-connection`.
 

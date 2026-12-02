@@ -22,7 +22,7 @@ from contree_sdk.execution import OperationContext
 from contree_sdk.session.base import encode_stdin_chunk, instance_result, stream_repr_for_stdin, write_stream_chunk
 from contree_sdk.session.contracts import AsyncOperationContract, AsyncOperationObserver, AsyncSubprocessContract
 from contree_sdk.session.live_files import validate_live_files
-from contree_sdk.session.stdin import DEFAULT_STDIN_CHUNK_SIZE, StdinResult, stdin_chunks
+from contree_sdk.session.stdin import DEFAULT_STDIN_CHUNK_SIZE, NoPrimaryProcessStdinError, StdinResult, stdin_chunks
 from contree_sdk.session.subprocess_result import SubprocessResult
 
 
@@ -68,6 +68,7 @@ class AsyncOperation(AsyncOperationContract):
         self.lock = asyncio.Lock()
         self.history: list[OperationEvent] = []
         self.spawned: set[int] = set()
+        self.keep_alive = False
         self.exited: set[int] = set()
         self.completion_received = False
         self.entered = False
@@ -165,18 +166,23 @@ class AsyncOperation(AsyncOperationContract):
 
         Use one writer per process. Errors and cancellation stop the target process; spid=1 cancels the operation.
         A pending source read is cancelled on exit; the caller owns the source.
+        A keep-alive root without a primary process rejects input without opening
+        the source or stopping the VM.
 
         Returns:
             Acknowledged bytes, EOF delivery, and observed early completion.
 
         Raises:
-            ValueError: chunk_size or spid is not positive.
+            ValueError: chunk_size or spid is not positive, or the target is a
+                keep-alive root without a primary process.
 
         """
         if chunk_size <= 0 or spid < 1:
             raise ValueError("chunk_size and spid must be positive")
         try:
-            return await self._pipe_stdin(aiter(chunks), spid, close=close, chunk_size=chunk_size)
+            return await self._pipe_stdin(chunks, spid, close=close, chunk_size=chunk_size)
+        except NoPrimaryProcessStdinError as error:
+            raise ValueError(str(error)) from error
         except BaseException:
             with suppress(Exception):
                 await asyncio.shield(self.cancel() if spid == 1 else self.signal("SIGKILL", spid=spid))
@@ -201,17 +207,22 @@ class AsyncOperation(AsyncOperationContract):
             await asyncio.gather(read, return_exceptions=True)
 
     async def _pipe_stdin(
-        self, chunks: AsyncIterator[str | bytes], spid: int, *, close: bool, chunk_size: int
+        self, chunks: AsyncIterable[str | bytes], spid: int, *, close: bool, chunk_size: int
     ) -> StdinResult:
         await self._start_reader()
         async with self.changed:
-            await self.changed.wait_for(lambda: spid in self.spawned or self._process_ended(spid))
+            await self.changed.wait_for(
+                lambda: self._process_ended(spid) or spid in self.spawned or (spid == 1 and self.keep_alive)
+            )
+            if spid == 1 and self.keep_alive:
+                raise NoPrimaryProcessStdinError("keep-alive VM has no primary process stdin; pass a subprocess spid")
+        source = aiter(chunks)
         ended = asyncio.create_task(self._wait_process_exit(spid))
         sent = 0
         try:
             while not self._process_ended(spid):
                 try:
-                    data = await self._next_stdin(chunks, ended)
+                    data = await self._next_stdin(source, ended)
                 except StopAsyncIteration:
                     break
                 for part in stdin_chunks(data, chunk_size):
@@ -271,6 +282,8 @@ class AsyncOperation(AsyncOperationContract):
         self.history.append(event)
         if event.type == "spawn" and isinstance(event.spid, int):
             self.spawned.add(event.spid)
+        elif event.type == "lifecycle" and event.spid == 1:
+            self.keep_alive = True
         elif event.type == "exit" and isinstance(event.spid, int):
             self.exited.add(event.spid)
         elif event.type == "completion":

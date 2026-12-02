@@ -22,8 +22,9 @@ from {doc}`getting-started`.
 
 ## Run an additional process
 
-This program keeps a sandbox alive with `sleep`, runs `echo` inside it, and streams
-the output locally. Configure a connection as described in {ref}`sandbox-connection`.
+Start a sandbox with an empty command, then run `echo` as a subprocess and
+stream its output. The sandbox stays alive until stopped or its timeout expires.
+Configure a connection as described in {ref}`sandbox-connection`.
 
 ::::{tab} Sync
 
@@ -44,7 +45,7 @@ from contree_sdk import ContreeSession, create_sandbox_session
 
 def main() -> None:
     with create_sandbox_session(session_type=ContreeSession, image="tag:alpine:latest") as session:
-        operation = session.spawn(shell="sleep 300", timeout=60)
+        operation = session.spawn("", timeout=60)
         with operation:
             process = operation.run("echo", args=["Hello from a subprocess!"])
             process.pipe_to(stdout=sys.stdout, stderr=sys.stderr)
@@ -82,7 +83,7 @@ from contree_sdk import ContreeAsyncSession, create_sandbox_session
 
 async def main() -> None:
     async with create_sandbox_session(session_type=ContreeAsyncSession, image="tag:alpine:latest") as session:
-        operation = await session.spawn(shell="sleep 300", timeout=60)
+        operation = await session.spawn("", timeout=60)
         async with operation:
             process = await operation.run("echo", args=["Hello from a subprocess!"])
             await process.pipe_to(stdout=sys.stdout, stderr=sys.stderr)
@@ -102,8 +103,8 @@ assert capsys.readouterr().out == "Hello from a subprocess!\n"
 
 ::::
 
-On context exit, the SDK signals the main process, waits for shutdown, and attempts
-cancellation if it does not stop. This happens even when the block raises an exception.
+On context exit, the SDK requests shutdown and waits, then attempts cancellation
+if needed. This also happens when the block raises an exception.
 The subprocess shares the operation's live filesystem. It has its own `spid` and
 result, but no separate session-history entry.
 
@@ -119,7 +120,7 @@ is applied separately, so a later failure does not undo earlier attachments.
 | Call                                           | What you receive                                  |
 | ---------------------------------------------- | ------------------------------------------------- |
 | `session.run(...)`                             | A completed `InstanceResult`.                     |
-| `session.spawn(...)`                           | An `OperationContract` for the main process.      |
+| `session.spawn(...)`                           | An `OperationContract` for the VM operation.      |
 | `operation.run(...)` inside a context          | A `SubprocessContract` for an additional process. |
 | `await session.run(...)`                       | A completed `InstanceResult` in async code.       |
 | `await session.spawn(...)`                     | An `AsyncOperationContract`.                      |
@@ -332,6 +333,9 @@ code. The SDK holds one source chunk at a time and splits large chunks before
 sending them. To bound total input memory, keep the source's chunks bounded too.
 `stdin=...` remains an eager initial payload; use `pipe_stdin()` for large files.
 
+A sandbox started with an empty command has no primary-process stdin:
+`pipe_stdin()` raises `ValueError` for `spid=1` without reading input or stopping the VM.
+
 ::::{tab} Sync
 
 <!--
@@ -433,10 +437,11 @@ forwarding cancels a pending source read when the process exits. Sources must
 cooperate with cancellation; cancelling `asyncio.to_thread()` does not stop its
 underlying thread. The file example uses finite reads from a regular file.
 
-Input-source errors, transport errors, and cancellation cancel the operation and
-preserve the original exception. The SDK never retries stdin writes: a timeout
-can mean that some bytes were delivered. An exit can race with a write and cause
-a transport error instead of a `process_exited` result.
+Input-source errors, transport errors, and cancellation stop the target process
+(or cancel the operation for `spid=1`) and preserve the original exception.
+The SDK never retries stdin writes: a timeout can mean that some bytes were
+delivered. An exit can race with a write and cause a transport error instead
+of a `process_exited` result.
 
 Use one writer per process. Set `close=False` on `pipe_stdin()` to deliver several
 input batches before EOF. For a child process, use
@@ -446,7 +451,7 @@ or manage input-source errors. Its default `close=True` sends EOF after that wri
 
 `pipe_stdin()` returns after input delivery, without waiting for the operation.
 Save `operation.uuid` if another owner will wait for completion. Do not enter an
-operation context for this handoff: context exit stops the main process. The
+operation context for this handoff: context exit stops the VM. The
 shared reader remains active until completion or client closure. Input forwarding,
 `events()`, and `wait()` on one handle use one transport subscription.
 An optional `events(timeout=...)` limits that subscription. Timeout stops only

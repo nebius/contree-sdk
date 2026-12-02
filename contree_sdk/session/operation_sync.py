@@ -18,7 +18,7 @@ from contree_sdk.execution import OperationContext
 from contree_sdk.session.base import encode_stdin_chunk, instance_result, stream_repr_for_stdin, write_stream_chunk
 from contree_sdk.session.contracts import OperationContract, OperationObserver, SubprocessContract
 from contree_sdk.session.live_files import validate_live_files
-from contree_sdk.session.stdin import DEFAULT_STDIN_CHUNK_SIZE, StdinResult, stdin_chunks
+from contree_sdk.session.stdin import DEFAULT_STDIN_CHUNK_SIZE, NoPrimaryProcessStdinError, StdinResult, stdin_chunks
 from contree_sdk.session.subprocess_result import SubprocessResult
 
 
@@ -62,6 +62,7 @@ class Operation(OperationContract):
         self.lock = threading.Lock()
         self.history: list[OperationEvent] = []
         self.spawned: set[int] = set()
+        self.keep_alive = False
         self.exited: set[int] = set()
         self.completion_received = False
         self.entered = False
@@ -160,19 +161,23 @@ class Operation(OperationContract):
 
         The caller owns the source and must make blocking reads interruptible.
         Use one writer per process. Errors stop the target process and propagate.
-        Errors for spid=1 cancel the operation.
+        Errors for spid=1 cancel the operation. A keep-alive root without a
+        primary process rejects input without opening the source or stopping the VM.
 
         Returns:
             Acknowledged bytes, EOF delivery, and observed early completion.
 
         Raises:
-            ValueError: chunk_size or spid is not positive.
+            ValueError: chunk_size or spid is not positive, or the target is a
+                keep-alive root without a primary process.
 
         """
         if chunk_size <= 0 or spid < 1:
             raise ValueError("chunk_size and spid must be positive")
         try:
-            return self._pipe_stdin(iter(chunks), spid, close=close, chunk_size=chunk_size)
+            return self._pipe_stdin(chunks, spid, close=close, chunk_size=chunk_size)
+        except NoPrimaryProcessStdinError as error:
+            raise ValueError(str(error)) from error
         except BaseException:
             with suppress(Exception):
                 if spid == 1:
@@ -181,17 +186,22 @@ class Operation(OperationContract):
                     self.signal("SIGKILL", spid=spid)
             raise
 
-    def _pipe_stdin(self, chunks: Iterator[str | bytes], spid: int, *, close: bool, chunk_size: int) -> StdinResult:
+    def _pipe_stdin(self, chunks: Iterable[str | bytes], spid: int, *, close: bool, chunk_size: int) -> StdinResult:
         self._start_reader()
         with self.changed:
-            self.changed.wait_for(lambda: spid in self.spawned or self._process_ended(spid))
+            self.changed.wait_for(
+                lambda: self._process_ended(spid) or spid in self.spawned or (spid == 1 and self.keep_alive)
+            )
+            if spid == 1 and self.keep_alive:
+                raise NoPrimaryProcessStdinError("keep-alive VM has no primary process stdin; pass a subprocess spid")
+        source = iter(chunks)
         sent = 0
         while True:
             with self.changed:
                 if self._process_ended(spid):
                     return StdinResult(sent, process_exited=True)
             try:
-                data = next(chunks)
+                data = next(source)
             except StopIteration:
                 break
             for part in stdin_chunks(data, chunk_size):
@@ -251,6 +261,8 @@ class Operation(OperationContract):
         self.history.append(event)
         if event.type == "spawn" and isinstance(event.spid, int):
             self.spawned.add(event.spid)
+        elif event.type == "lifecycle" and event.spid == 1:
+            self.keep_alive = True
         elif event.type == "exit" and isinstance(event.spid, int):
             self.exited.add(event.spid)
         elif event.type == "completion":

@@ -145,9 +145,9 @@ class RetentionServer:
         if isinstance(client, CopyAsyncClient):
             spawn_async_method, status_async_method = client.spawn_instance, client.get_operation_status
 
-            async def spawn_async(command: str, image: str, **kwargs: Any) -> Any:
+            async def spawn_async(image: str, *, command: str, **kwargs: Any) -> Any:
                 snapshot = self.start(command, image, kwargs)
-                response = await spawn_async_method(command, image, **kwargs)
+                response = await spawn_async_method(image, command=command, **kwargs)
                 self.operations[str(response.uuid)] = snapshot
                 return response
 
@@ -161,9 +161,9 @@ class RetentionServer:
         else:
             spawn, status = client.spawn_instance, client.get_operation_status
 
-            def spawn_sync(command: str, image: str, **kwargs: Any) -> Any:
+            def spawn_sync(image: str, *, command: str, **kwargs: Any) -> Any:
                 snapshot = self.start(command, image, kwargs)
-                response = spawn(command, image, **kwargs)
+                response = spawn(image, command=command, **kwargs)
                 self.operations[str(response.uuid)] = snapshot
                 return response
 

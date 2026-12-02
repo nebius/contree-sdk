@@ -9,7 +9,7 @@ Use the factory for normal application code. Build the components directly when
 you need to control their construction, share them, or replace their behavior.
 These examples show the components behind the default sandbox and their cleanup
 order. Configure a connection as described in {ref}`sandbox-connection` and use
-an available image with `sleep`, a POSIX shell, and `cat`.
+an available image with a POSIX shell and `cat`.
 
 ## What the factory supplies
 

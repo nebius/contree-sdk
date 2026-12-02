@@ -174,13 +174,13 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
         return request
 
     def keepalive_request(self) -> RunRequest:
-        """Supply a long-running main process available in the base image.
+        """Start a keep-alive VM without a primary process.
 
         Returns:
             The non-disposable request used to start each VM.
 
         """
-        return RunRequest(command="sleep", args=("infinity",), timeout=self.vm_timeout, disposable=False)
+        return RunRequest(command="", timeout=self.vm_timeout, disposable=False)
 
     async def observe(self, event: OperationEvent | None, error: Exception | None) -> None:
         """Observe the operation's sole reader without depending on handle.wait()."""

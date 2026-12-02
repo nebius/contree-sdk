@@ -701,7 +701,7 @@ async def test_lazy_changes_snapshot_before_next_vm_and_retain_policy(lazy_sessi
         {"enabled": True, "policy": [POLICY_B]},
         {"enabled": True, "policy": []},
     ]
-    assert [call.args[1] for call in calls] == ["base", "image-op-1", "image-op-2", "image-op-3", "image-op-4"]
+    assert [call.kwargs["image"] for call in calls] == ["base", "image-op-1", "image-op-2", "image-op-3", "image-op-4"]
     assert [call.args[0] for call in client.calls_for("get_network_policy")] == [POLICY_A, POLICY_B]
     await invoke(lazy.close)
 
@@ -827,7 +827,7 @@ async def test_factory_networking_survives_lazy_snapshot(asynchronous):
             session.run("resumed")
     spawns = client.calls_for("spawn_instance")
     assert len(spawns) == 2
-    assert spawns[1].args[1] == "image-op-1"
+    assert spawns[1].kwargs["image"] == "image-op-1"
     assert all(
         call.kwargs["networking"].to_dict() == {"enabled": False, "policy": [POLICY_A, POLICY_B]} for call in spawns
     )
@@ -896,4 +896,4 @@ async def test_lazy_resource_changes_persist_and_apply_to_next_vm(lazy_session, 
     await invoke(lazy.run, "cleared")
     calls = client.calls_for("spawn_instance")
     assert [call.kwargs["resources_limits"] for call in calls[-2:]] == [entries[-1].resources_limits, Ellipsis]
-    assert calls[-1].args[1] == ("image-op-2" if active else "image-op-1")
+    assert calls[-1].kwargs["image"] == ("image-op-2" if active else "image-op-1")

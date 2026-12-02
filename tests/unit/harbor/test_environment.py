@@ -213,7 +213,7 @@ async def test_exec_resumes_after_idle_snapshot(backend):
         assert (await env.exec("echo resumed")).return_code == 0
         spawns = client.calls_for("spawn_instance")
         assert len(spawns) == 2
-        assert spawns[-1].args[1] == "image-op-1"
+        assert spawns[-1].kwargs["image"] == "image-op-1"
         assert all(
             call.kwargs["resources_limits"] == InstanceResourcesLimits(cpu=2, memory_mib=3072) for call in spawns
         )
@@ -379,7 +379,7 @@ async def test_start_reuses_client_for_image_import_and_execution(backend, monke
         assert module.async_import_image.await_args.args == ("alpine:latest",)
         assert module.async_import_image.await_args.kwargs["client"] is client
         assert module.async_import_image.await_args.kwargs["timeout"] == env.IMAGE_IMPORT_TIMEOUT_SEC
-        assert client.calls_for("spawn_instance")[0].args[1] == "base"
+        assert client.calls_for("spawn_instance")[0].kwargs["image"] == "base"
         assert (await env.exec("true")).return_code == 0
         if from_env:
             from_profile.assert_called_once()

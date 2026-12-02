@@ -10,7 +10,7 @@ from contree_sdk.session import ContreeSession
 
 def exit_code(result: InstanceResult) -> int:
     state = result.state
-    if isinstance(state, EllipsisType) or isinstance(state.exit_code, EllipsisType):
+    if isinstance(state, EllipsisType) or not isinstance(state.exit_code, int):
         raise TypeError("command produced no exit code")
     return state.exit_code
 
@@ -18,7 +18,7 @@ def exit_code(result: InstanceResult) -> int:
 def main(client: ContreeSyncClient):
     session = ContreeSession(client, image=os.environ["CONTREE_IMAGE"])
 
-    operation = session.spawn(shell="sleep 300")
+    operation = session.spawn("", timeout=300)
     with operation:
         subprocess = operation.run("echo", args=["hello from a subspawn"])
         result = subprocess.wait()

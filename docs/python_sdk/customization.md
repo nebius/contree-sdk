@@ -409,7 +409,8 @@ do not wait for the operation from its own observer. Observer errors fail the re
 
 `LazySession` requires `add_observer()` support from a custom operation contract.
 It delegates request policy and operation creation to the wrapped session. Override
-`keepalive_request()` on the lazy wrapper to use another main process. See
+`keepalive_request()` on the lazy wrapper to customize VM startup, including
+supplying a primary process. See
 {doc}`reference/session` for the public snapshot-policy interface.
 
 ## Resolve application-specific image names
@@ -566,5 +567,6 @@ filesystem can return the same image UUID; policies must not require a new UUID.
 A `LazySession` snapshot also uses the underlying session's commit policy. If the
 policy rejects that snapshot, the lazy session fails and leaves history unchanged.
 It cannot restart from the previous image while claiming that changes were saved.
-The policy sees the keepalive process result, not individual subprocess results.
-Use the default policy to preserve snapshots after terminating the keepalive.
+The policy sees the VM operation result, not individual subprocess results.
+Native keep-alive operations have no process exit code, so `ZeroExitCommitPolicy`
+rejects their snapshots. Use the default `ApiSuccessCommitPolicy` to preserve them.

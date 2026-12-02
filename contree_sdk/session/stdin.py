@@ -7,6 +7,10 @@ from dataclasses import dataclass
 DEFAULT_STDIN_CHUNK_SIZE = 64 * 1024
 
 
+class NoPrimaryProcessStdinError(ValueError):
+    """Reject input to a lifecycle root without cancelling its VM."""
+
+
 @dataclass(frozen=True)
 class StdinResult:
     """Acknowledged input bytes and whether EOF was sent or the process ended.

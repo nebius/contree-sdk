@@ -428,13 +428,10 @@ The builder downloads regular files as bytes and attaches them at their final
 paths to the next operation. The file specification carries permissions and
 ownership, including explicit `--chown`/`--chmod` overrides.
 
-For directory sources, the builder exports tar and asks the live API to unpack
-it directly into the destination with merge enabled. This preserves existing
-entries that are absent from the archive. The VM runs `sleep infinity` during
-transfer. Explicit directory overrides run as subprocesses after unpacking and
-before the builder signals the main process to save the layer. These commands
-change only entries supplied by the archive. Directory copies require
-`sleep infinity` and, for overrides, `chown` or `chmod`; they do not require `tar`.
+Directory copies merge the source into the destination, preserving unrelated
+entries. The builder restores ownership and modes on copied entries before
+saving the layer. Images need `chown` or `chmod` for metadata changes, but
+do not need `tar`.
 
 Keep the same builder, store, and build session to observe layer reuse. Changing
 an ignored file leaves the build inputs unchanged. Changing `message.txt`
