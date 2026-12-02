@@ -296,7 +296,7 @@ main()
 <!--
 name: test_first_command_direct
 ```python
-from contree_client.httpx import ContreeClient
+from contree_client.sync import ContreeClient
 
 profile = ContreeClient.from_profile.call_args.args[0]
 assert profile.token == "your-token"
@@ -338,7 +338,7 @@ asyncio.run(main())
 <!--
 name: test_first_command_direct_async
 ```python
-from contree_client.aiohttp import ContreeAsyncClient
+from contree_client.asyncio import ContreeAsyncClient
 
 profile = ContreeAsyncClient.from_profile.call_args.args[0]
 assert profile.token == "your-token"
@@ -398,7 +398,7 @@ main()
 <!--
 name: test_saved_profile
 ```python
-from contree_client.httpx import ContreeClient
+from contree_client.sync import ContreeClient
 
 profile = ContreeClient.from_profile.call_args.args[0]
 assert profile.name == "work"
@@ -441,7 +441,7 @@ asyncio.run(main())
 <!--
 name: test_saved_profile_async
 ```python
-from contree_client.aiohttp import ContreeAsyncClient
+from contree_client.asyncio import ContreeAsyncClient
 
 profile = ContreeAsyncClient.from_profile.call_args.args[0]
 assert profile.name == "work"

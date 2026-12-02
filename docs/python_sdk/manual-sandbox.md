@@ -16,7 +16,7 @@ an available image with `sleep`, a POSIX shell, and `cat`.
 | Component     | Factory default                                              | Your control                                                          |
 | ------------- | ------------------------------------------------------------ | --------------------------------------------------------------------- |
 | Connection    | Resolve a Profile from explicit arguments, ENV, or INI.      | Supply a Profile or an already configured client.                     |
-| Client        | HTTPX for sync; aiohttp for async.                           | Select a client class or manage the connection yourself.              |
+| Client        | Autodetect the transport for sync or async use.              | Select a client class or manage the connection yourself.              |
 | Store         | A memory Store for history and reusable uploads.             | Supply SQLite or your own Store implementation.                       |
 | File transfer | A cached client transfer for uploads and saved-image reads.  | Customize the underlying transfer; reuse uses the same Store.         |
 | Base session  | `ContreeSession` or `ContreeAsyncSession`.                   | Extend request preparation, commits, or operation creation.           |
@@ -40,8 +40,8 @@ inside the lazy context discards changes since its last completed snapshot.
 """Assemble a sandbox and run two commands."""
 
 from contree_client import profiles
-from contree_client.httpx import ContreeClient
 from contree_client.models import InstanceResourcesLimits
+from contree_client.sync import ContreeClient
 
 from contree_sdk import ContreeSession, LazySession
 from contree_sdk.files import ClientFileTransfer
@@ -99,7 +99,7 @@ assert capsys.readouterr().out == "Hello from ConTree!\n\n"
 import asyncio
 
 from contree_client import profiles
-from contree_client.aiohttp import ContreeAsyncClient
+from contree_client.asyncio import ContreeAsyncClient
 from contree_client.models import InstanceResourcesLimits
 
 from contree_sdk import AsyncLazySession, ContreeAsyncSession

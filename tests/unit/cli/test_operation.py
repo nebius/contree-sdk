@@ -3,14 +3,13 @@ from __future__ import annotations
 import json
 from contextvars import copy_context
 
-import httpx
 import pytest
 from contree_client.exceptions import APIConnectionError, APIStatusError
 from contree_client.models import OperationEvent, OperationResponse, OperationSummary
 
 from contree_sdk.cli import CLIENT, FORMATTER, SESSION_STORE
 from contree_sdk.cli.arguments import parser
-from contree_sdk.cli.client import client_from_profile
+from contree_sdk.cli.client import CliClient, client_from_profile
 from contree_sdk.cli.commands.operation import (
     ACTIVE_STATUSES,
     CancelArgs,
@@ -479,9 +478,9 @@ class TestOperationWait:
         sleeps = []
         requests = []
 
-        def busy(client, request, **kwargs):
-            requests.append(request.url.path)
-            return httpx.Response(503, headers={"Retry-After": "100"}, request=request)
+        def busy(client, request):
+            requests.append(request.path)
+            raise APIStatusError(503, "busy", retry_after=100)
 
         def clock():
             return sum(sleeps)
@@ -489,14 +488,14 @@ class TestOperationWait:
         monkeypatch.setattr("time.monotonic", clock)
         monkeypatch.setattr("contree_client.runtime.monotonic", clock)
         monkeypatch.setattr("time.sleep", sleeps.append)
-        monkeypatch.setattr(httpx.Client, "send", busy)
+        monkeypatch.setattr(CliClient, "request", busy)
         profile = Profile(name="local", token="test", url="https://example.test")
         with client_from_profile(profile) as client:
             CLIENT.set(client)
             FORMATTER.set(JSONFormatter())
             assert cmd_wait(WaitArgs(uuids=["slow"], timeout=1)) == 1
 
-        assert requests == ["/v1/operations/slow"]
+        assert requests == ["/operations/slow"]
         assert sleeps == [1]
         assert json.loads(capsys.readouterr().out) == {"uuid": "slow", "timed_out": True}
 

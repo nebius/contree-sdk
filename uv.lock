@@ -836,7 +836,7 @@ name = "contree-sdk"
 version = "0.6.0.dev0"
 source = { editable = "." }
 dependencies = [
-    { name = "contree-client", extra = ["httpx"] },
+    { name = "contree-client" },
     { name = "typing-extensions", marker = "python_full_version < '3.11'" },
 ]
 
@@ -847,7 +847,7 @@ async = [
 ]
 dev = [
     { name = "aiosqlite" },
-    { name = "contree-client", extra = ["aiohttp"] },
+    { name = "contree-client", extra = ["aiohttp", "httpx"] },
     { name = "deepagents", marker = "python_full_version >= '3.11'" },
     { name = "dprint-py" },
     { name = "langchain-tests", marker = "python_full_version >= '3.11'" },
@@ -869,7 +869,11 @@ docs = [
 ]
 harbor = [
     { name = "aiosqlite", marker = "python_full_version >= '3.12'" },
+    { name = "contree-client", extra = ["httpx"], marker = "python_full_version >= '3.12'" },
     { name = "harbor", marker = "python_full_version >= '3.12'" },
+]
+httpx = [
+    { name = "contree-client", extra = ["httpx"] },
 ]
 langchain = [
     { name = "deepagents", marker = "python_full_version >= '3.11'" },
@@ -879,10 +883,13 @@ langchain = [
 requires-dist = [
     { name = "aiosqlite", marker = "python_full_version >= '3.12' and extra == 'harbor'", specifier = ">=0.20" },
     { name = "aiosqlite", marker = "extra == 'async'", specifier = ">=0.20" },
+    { name = "contree-client", specifier = ">=0.6.0" },
     { name = "contree-client", extras = ["aiohttp"], marker = "extra == 'async'" },
-    { name = "contree-client", extras = ["httpx"], specifier = ">=0.6.0" },
+    { name = "contree-client", extras = ["httpx"], marker = "extra == 'httpx'" },
     { name = "contree-docs", marker = "extra == 'docs'", editable = "docs" },
     { name = "contree-sdk", extras = ["async"], marker = "extra == 'dev'" },
+    { name = "contree-sdk", extras = ["httpx"], marker = "python_full_version >= '3.12' and extra == 'harbor'" },
+    { name = "contree-sdk", extras = ["httpx"], marker = "extra == 'dev'" },
     { name = "contree-sdk", extras = ["langchain"], marker = "extra == 'dev'" },
     { name = "deepagents", marker = "python_full_version >= '3.11' and extra == 'langchain'", specifier = "==0.7.10" },
     { name = "dprint-py", marker = "extra == 'dev'" },
@@ -902,7 +909,7 @@ requires-dist = [
     { name = "typing-extensions", marker = "python_full_version < '3.11'" },
     { name = "typing-extensions", marker = "extra == 'dev'" },
 ]
-provides-extras = ["async", "dev", "langchain", "harbor", "docs"]
+provides-extras = ["async", "dev", "langchain", "harbor", "httpx", "docs"]
 
 [[package]]
 name = "coverage"

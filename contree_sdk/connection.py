@@ -102,7 +102,7 @@ class ConnectionConfig:
             return cast("ContreeSyncClient", self.client)
         client_type = cast("type[ContreeSyncClient] | None", self.client_type)
         if client_type is None:
-            from contree_client.httpx import ContreeClient
+            from contree_client.sync import ContreeClient
 
             client_type = ContreeClient
         kwargs: dict[str, Any] = {"retry": RetryPolicy(), **self.client_kwargs}
@@ -117,9 +117,9 @@ class ConnectionConfig:
             return cast("ContreeAsyncClient", self.client)
         client_type = cast("type[ContreeAsyncClient] | None", self.client_type)
         if client_type is None:
-            from contree_client.aiohttp import ContreeAsyncClient
+            from contree_client.asyncio import ContreeAsyncClient as DefaultAsyncClient
 
-            client_type = ContreeAsyncClient
+            client_type = DefaultAsyncClient
         kwargs: dict[str, Any] = {"retry": RetryPolicy(), **self.client_kwargs}
         client = client_type.from_profile(self.resolve_profile(), **kwargs)
         stack.push_async_callback(client.close)

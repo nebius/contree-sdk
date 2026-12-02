@@ -1,9 +1,7 @@
 """Tests for the CLI-side glue in ``contree_sdk.cli.client``.
 
-Everything client-shaped (transport, headers, retries, typed methods,
-models) is covered by the contree-client test suite; here the client
-appears only as the ``contree_client.testing`` double. This file
-covers what the CLI adds on top: profile-to-client construction and version reporting.
+The contree-client suite covers transports, headers, and typed methods.
+These tests cover CLI client construction, retry settings, and version reporting.
 """
 
 from __future__ import annotations
@@ -12,12 +10,11 @@ import json
 from importlib.metadata import PackageNotFoundError
 from unittest.mock import MagicMock, call, patch
 
-import httpx
 import pytest
 from contree_client import testing
 from contree_client.exceptions import APIConnectionError
 from contree_client.profiles import AUTH_TYPE_IAM, Profile
-from contree_client.runtime import RetryPolicy
+from contree_client.runtime import ResponseData, RetryPolicy
 from contree_client.spec_info import DEFAULT_BASE_URL
 
 from contree_sdk.cli.client import DEFAULT_RETRY, CliClient, cli_version, client_from_profile
@@ -57,20 +54,20 @@ class TestClientFromProfile:
         assert retry == RetryPolicy(max_attempts=6)
 
     def test_limit_applies_to_image_list_after_operation_wait(self):
-        complete = httpx.Response(200, json={"uuid": "op", "status": "SUCCESS"})
+        complete = ResponseData(status=200, headers={}, body=b'{"uuid":"op","status":"SUCCESS"}')
         with (
             CliClient("test", retry=DEFAULT_RETRY) as client,
-            patch.object(httpx.Client, "send", side_effect=[httpx.ConnectError("offline")] * 7 + [complete]) as send,
+            patch.object(CliClient, "request", side_effect=[APIConnectionError("offline")] * 7 + [complete]) as request,
             patch("contree_client.base.time.sleep") as sleep,
         ):
             assert client.wait_operation("op", follow_events=False).uuid == "op"
-            assert send.call_count == 8
-            send.reset_mock(side_effect=True)
-            send.side_effect = httpx.ConnectError("offline")
+            assert request.call_count == 8
+            request.reset_mock(side_effect=True)
+            request.side_effect = APIConnectionError("offline")
             sleep.reset_mock()
             with pytest.raises(APIConnectionError):
                 list(client.iter_images())
-            assert send.call_count == 6
+            assert request.call_count == 6
             assert sleep.call_args_list == [call(delay) for delay in (0.1, 0.2, 0.5, 1, 2)]
 
     def test_avoids_replay_of_unsafe_requests(self, test_client_double):
