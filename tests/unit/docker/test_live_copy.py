@@ -72,7 +72,7 @@ async def test_normalized_tar_live_unpack_and_signal_before_commit(live_copy, tm
         assert tool.read() == b"data"
         assert archive.getmember("link").linkname == "tool"
     spawn = client.calls_for("spawn_instance")[0]
-    assert spawn.args[0] == ""
+    assert spawn.kwargs["command"] == ""
     assert spawn.kwargs["args"] == []
     assert spawn.kwargs["files"] is ...
     assert (spawn.kwargs["uid"], spawn.kwargs["gid"]) == (0, 0)
@@ -101,7 +101,7 @@ async def test_copy_directory_to_root_exports_once_and_uploads_only_parts(live_c
     assert "/tool" in client.calls_for("spawn_instance")[0].kwargs["files"]
 
 
-async def test_copy_cache_accepts_intentional_sleep_exit_and_checks_image(live_copy, tmp_path):
+async def test_copy_cache_accepts_keepalive_without_exit_code_and_checks_image(live_copy, tmp_path):
     client, builder, uploaded = live_copy
     first = await build(builder, tmp_path)
     assert await build(builder, tmp_path) == first
@@ -263,7 +263,7 @@ async def test_mixed_sources_keep_copy_order(live_copy, tmp_path, monkeypatch, d
     await build(builder, tmp_path)
     spawns = client.calls_for("spawn_instance")
     assert len(spawns) == 2
-    assert spawns[1].args[1] == "image-op-1"
+    assert spawns[1].kwargs["image"] == "image-op-1"
     if directory_first:
         assert spawns[0].kwargs["files"] is ...
         assert spawns[1].kwargs["files"] is ...

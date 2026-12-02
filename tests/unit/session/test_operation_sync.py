@@ -48,7 +48,7 @@ def exit_code_of(result: InstanceResult) -> int | None:
 
 def test_run_retries_too_early_for_standalone_operation(monkeypatch):
     client = LiveClient()
-    client.spawn_instance("sleep", "base")
+    client.spawn_instance("base", command="sleep")
     create = client.operation_subprocess_create
     received_args = []
 

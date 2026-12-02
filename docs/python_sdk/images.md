@@ -60,7 +60,7 @@ name: test_import_image
 client = sandbox_api.sync
 assert client.calls_for("import_image")[0].kwargs["tag"] == "alpine:latest"
 assert client.calls_for("wait_operation")[0].args == ("operation-1",)
-assert client.calls_for("spawn_instance")[0].args[1] == "image-1"
+assert client.calls_for("spawn_instance")[0].kwargs["image"] == "image-1"
 assert client.calls_for("operation_subprocess_create")[0].kwargs["args"] == ["Hello from an imported image!"]
 assert capsys.readouterr().out == "Hello from an imported image!\n\n"
 ```
@@ -106,7 +106,7 @@ name: test_import_image_async
 client = sandbox_api.async_client
 assert client.calls_for("import_image")[0].kwargs["tag"] == "alpine:latest"
 assert client.calls_for("wait_operation")[0].args == ("operation-1",)
-assert client.calls_for("spawn_instance")[0].args[1] == "image-1"
+assert client.calls_for("spawn_instance")[0].kwargs["image"] == "image-1"
 assert client.calls_for("operation_subprocess_create")[0].kwargs["args"] == ["Hello from an imported image!"]
 assert capsys.readouterr().out == "Hello from an imported image!\n\n"
 ```
@@ -181,9 +181,6 @@ A repeated call with the same source, requested ConTree tag, and credentials
 returns that UUID without another registry import. If `tag=` is supplied, the
 helper reapplies it to the cached image. The image itself stays on the ConTree
 server; the local cache contains only its UUID and does not retain the remote image.
-Before reuse, the helper checks that the image is available. If it is missing,
-the helper imports it again and updates the cache. Other errors from the check
-propagate to the caller.
 
 Records expire after one hour by default. Pass `cache_ttl=None` to disable
 expiration. While the cached image remains available, a moved registry tag still

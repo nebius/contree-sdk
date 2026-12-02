@@ -53,7 +53,7 @@ class LazyState:
             return False
         if error is not None:
             self.fail(error)
-        elif event is not None and event.type == "spawn" and event.spid == 1:
+        elif event is not None and event.type in {"spawn", "lifecycle"} and event.spid == 1:
             self.ready = True
         elif event is None:
             if self.phase != "snapshotting" or not self.completion_seen:
@@ -77,7 +77,7 @@ class LazyState:
         if isinstance(event.data, EventDataExit) and event.data.timed_out:
             self.fail(TimeoutError("LazySession VM reached its execution timeout before saving completed"))
         elif self.phase != "snapshotting":
-            self.fail(RuntimeError("LazySession main process exited before a requested snapshot"))
+            self.fail(RuntimeError("LazySession VM root exited before a requested snapshot"))
 
     def wants_snapshot(self, requested: bool) -> bool:
         if self.phase == "running" and requested:

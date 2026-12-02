@@ -161,7 +161,7 @@ Minimize idle VM resource use. Snapshot policies let the SDK stop idle execution
 | Extension point               | Responsibility                                                                                                                                                             |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `prepare_request`             | Delegate shared request policy, then enforce the options valid for commands inside an existing VM. It is synchronous for `LazySession` and awaited for `AsyncLazySession`. |
-| `keepalive_request`           | Select the main process for the shared VM. Preserve a lifecycle that can be stopped and saved.                                                                             |
+| `keepalive_request`           | Configure shared-VM startup with keep-alive mode or a main process. Preserve stopping and saving.                                                                          |
 | `observe`                     | Process operation events and completion notifications. Preserve bookkeeping required to drain accepted work.                                                               |
 | `inspection_source`           | Select a saved image or reserve a live operation for a filesystem request. Release the reservation on completion, close, or failure.                                       |
 | `inspect`, `inspect_snapshot` | Expose current-state access or an explicitly saved, pinned image view. Preserve that distinction.                                                                          |
@@ -213,7 +213,7 @@ These ABCs define one remote operation. A handle exposes its identity, optional 
 
 `spid` means Spawn Process ID. It identifies a process tree spawned by the user through ConTree, not an operating-system PID. In particular, `spid=1` does not mean system PID 1.
 
-A VM operation starts with a main command whose process tree has `spid=1`. When the main process exits, the operation ends; running subprocesses do not extend its lifetime. Keepalive and shutdown implementations must respect this boundary. Drain accepted work before stopping the main process to produce a snapshot.
+A VM with a main command assigns its process tree `spid=1`; its exit ends the VM even if subprocesses are running. Without a main command, `spid=1` is the lifecycle root: readiness is `lifecycle`, and its result has no process exit code or counters. Drain accepted work before signalling the root to stop and save the VM.
 
 | Required surface               | Obligation                                                                                                                                          |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |

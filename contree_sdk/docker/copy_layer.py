@@ -25,8 +25,7 @@ class UploadedArchive:
 
 def copy_request(ctx: BuildContext | AsyncBuildContext) -> RunRequest:
     return RunRequest(
-        command="sleep",
-        args=("infinity",),
+        command="",
         files=ctx.pending_files_payload() if ctx.pending else None,
         disposable=False,
         uid=0,
@@ -55,7 +54,7 @@ def apply_copy_layer(ctx: BuildContext, archive: UploadedArchive, commands: list
                 ctx.progress.current.operation_uuid = operation.uuid
             ctx.emit_event("operation_started")
             for event in operation.events(timeout=remaining(deadline)):
-                if event.type == "spawn" and event.spid == 1:
+                if event.type in {"spawn", "lifecycle"} and event.spid == 1:
                     break
             else:
                 raise DockerBuildError("COPY --from VM stopped before startup")  # noqa: TRY301 - shared cleanup boundary
@@ -99,7 +98,7 @@ async def apply_copy_layer_async(
                 ctx.progress.current.operation_uuid = operation.uuid
             await ctx.emit_event("operation_started")
             async for event in operation.events(timeout=remaining(deadline)):
-                if event.type == "spawn" and event.spid == 1:
+                if event.type in {"spawn", "lifecycle"} and event.spid == 1:
                     break
             else:
                 raise DockerBuildError("COPY --from VM stopped before startup")  # noqa: TRY301 - shared cleanup boundary

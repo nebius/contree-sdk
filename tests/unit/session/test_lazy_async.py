@@ -36,14 +36,15 @@ async def test_shared_vm_snapshot_and_next_image():
         assert (await lazy.run("second")).stdout == StreamRepr(value="second", encoding="ascii", truncated=False)
         assert len(client.calls_for("spawn_instance")) == 1
         assert client.calls_for("spawn_instance")[0].kwargs["timeout"] == 3600
-        assert client.calls_for("spawn_instance")[0].kwargs["args"] == ["infinity"]
+        assert client.calls_for("spawn_instance")[0].kwargs["command"] == ""
+        assert client.calls_for("spawn_instance")[0].kwargs["args"] == []
         assert len(client.calls_for("follow_operation_events")) == 1
         assert len((await base.history())[0]) == 1
         entry = await lazy.snapshot(timeout=2)
         assert entry is not None
         assert entry.image_uuid == "image-op-1"
         await lazy.run("third")
-        assert client.calls_for("spawn_instance")[1].args[1] == "image-op-1"
+        assert client.calls_for("spawn_instance")[1].kwargs["image"] == "image-op-1"
         assert all(call.kwargs["resources_limits"] == resources for call in client.calls_for("spawn_instance"))
         assert all(
             call.kwargs.get("resources_limits", ...) is Ellipsis
@@ -135,7 +136,7 @@ async def test_vm_deadline_drains_and_resumes_from_snapshot(monkeypatch):
         assert (await asyncio.wait_for(following, 2)).stdout == StreamRepr(
             value="next", encoding="ascii", truncated=False
         )
-        assert client.calls_for("spawn_instance")[1].args[1] == "image-op-1"
+        assert client.calls_for("spawn_instance")[1].kwargs["image"] == "image-op-1"
         assert all(call.kwargs["timeout"] == 60 for call in client.calls_for("spawn_instance"))
     assert all(timer.cancelled for timer in timers.timers)
 
@@ -169,7 +170,7 @@ async def test_snapshot_with_unchanged_image_stops_vm_and_records_checkpoint(mon
     assert second.parent_id == first.id
     assert second.id != first.id
     assert len((await base.history())[0]) == 3
-    assert [call.args[1] for call in client.calls_for("spawn_instance")] == ["base", "base"]
+    assert [call.kwargs["image"] for call in client.calls_for("spawn_instance")] == ["base", "base"]
     assert len(client.calls_for("operation_subprocess_kill")) == 2
 
 
@@ -206,7 +207,7 @@ async def test_real_idle_timer_saves_without_another_session_call_across_vm_cycl
             assert lazy.state.snapshots == cycle
             assert base.image_uuid == f"image-op-{cycle}"
             assert policy._timer is None
-        assert [call.args[1] for call in client.calls_for("spawn_instance")] == ["base", "image-op-1"]
+        assert [call.kwargs["image"] for call in client.calls_for("spawn_instance")] == ["base", "image-op-1"]
         assert len(client.calls_for("operation_subprocess_kill")) == 2
     finally:
         await lazy.abort()
@@ -432,8 +433,8 @@ async def test_idle_deadline_during_startup_still_admits_first_command():
     timers = ManualTimers()
 
     class SlowStartClient(LiveAsyncClient):
-        async def spawn_instance(self, command, image, **kwargs):
-            response = await super().spawn_instance(command, image, **kwargs)
+        async def spawn_instance(self, image, *, command=..., **kwargs):
+            response = await super().spawn_instance(image, command=command, **kwargs)
             timers.advance(100)
             return response
 
@@ -542,15 +543,15 @@ async def test_vm_deadline_uses_effective_timeout_and_original_start_time(
     timers = ManualTimers()
 
     class SlowClient(LiveAsyncClient):
-        async def spawn_instance(self, command, image, **kwargs):
-            response = await super().spawn_instance(command, image, **kwargs)
+        async def spawn_instance(self, image, *, command=..., **kwargs):
+            response = await super().spawn_instance(image, command=command, **kwargs)
             timers.advance(startup)
             return response
 
     class CustomSession(ContreeAsyncSession):
         async def prepare_request(self, request):
             request = await super().prepare_request(request)
-            if override == "prepare_request" and request.command == "sleep":
+            if override == "prepare_request" and request.command == "":
                 return replace(request, timeout=effective_timeout)
             return request
 
@@ -577,7 +578,7 @@ async def test_vm_deadline_uses_effective_timeout_and_original_start_time(
         effective_timeout *= 2
         startup = deadline + 5
         await lazy.run("third")
-        assert client.calls_for("spawn_instance")[1].args[1] == "image-op-1"
+        assert client.calls_for("spawn_instance")[1].kwargs["image"] == "image-op-1"
         assert timers.timers[-1].deadline == deadline + effective_timeout - 10
         assert not lazy.duration_policy.should_snapshot().done()
     assert all(timer.cancelled for timer in timers.timers)
@@ -588,8 +589,8 @@ async def test_vm_deadline_expiring_during_startup_rejects_admission(inspection)
     timers = ManualTimers()
 
     class SlowClient(LiveAsyncClient):
-        async def spawn_instance(self, command, image, **kwargs):
-            response = await super().spawn_instance(command, image, **kwargs)
+        async def spawn_instance(self, image, *, command=..., **kwargs):
+            response = await super().spawn_instance(image, command=command, **kwargs)
             timers.advance(60)
             return response
 
@@ -620,7 +621,7 @@ async def test_inspection_spawn_failure_cancels_duration_timer_without_worker():
     timers = ManualTimers()
 
     class FailedSpawnClient(LiveAsyncClient):
-        async def spawn_instance(self, command, image, **kwargs):
+        async def spawn_instance(self, image, *, command=..., **kwargs):
             raise OSError("spawn failed")
 
     base = ContreeAsyncSession(FailedSpawnClient(), image="base")
@@ -706,7 +707,7 @@ async def test_lifecycle_during_resumed_vm_startup(finish):
             await asyncio.wait_for(finishing, 2)
         if finish == "snapshot":
             assert exit_code_of(await asyncio.wait_for(command, 2)) == 0
-            assert client.calls_for("spawn_instance")[-1].args[1] == "image-op-2"
+            assert client.calls_for("spawn_instance")[-1].kwargs["image"] == "image-op-2"
         else:
             with pytest.raises(RuntimeError, match="closed"):
                 await asyncio.wait_for(command, 2)

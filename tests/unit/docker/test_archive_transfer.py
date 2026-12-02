@@ -7,7 +7,7 @@ from dataclasses import replace
 from threading import Event, get_ident
 
 import pytest
-from contree_client.models import DirectoryList, FileResponse, OperationEvent
+from contree_client.models import DirectoryList, FileResponse
 
 from contree_sdk.docker.archive import ArchiveEntry, ArchiveInfo, StagedArchive, StagedLink
 from contree_sdk.docker.context import AsyncBuildContext, BuildContext, PendingFile
@@ -27,38 +27,14 @@ from tests.unit.docker.copy_clients import source_item
 from tests.unit.session.lazy_clients import LiveAsyncClient, LiveClient, event
 
 
-def lifecycle():
-    return OperationEvent.from_dict({
-        "id": 1,
-        "ts": "2026-11-30T00:00:00Z",
-        "type": "lifecycle",
-        "spid": 1,
-        "data": {"cwd": "/"},
-    })
-
-
-class TransferClient(LiveClient):
-    def spawn_instance(self, command, image, **kwargs):
-        response = super().spawn_instance(command, image, **kwargs)
-        self.streams[response.uuid].put(lifecycle())
-        return response
-
-
-class TransferAsyncClient(LiveAsyncClient):
-    async def spawn_instance(self, command, image, **kwargs):
-        response = await super().spawn_instance(command, image, **kwargs)
-        await self.streams[response.uuid].put(lifecycle())
-        return response
-
-
 @pytest.fixture(params=[False, True], ids=["sync", "async"])
 async def transfer_case(request, tmp_path):
-    client = TransferAsyncClient() if request.param else TransferClient()
+    client = LiveAsyncClient() if request.param else LiveClient()
     client.mock("inspect_image_list", DirectoryList(path="/", files=[]))
     client.mock("check_image_archive", True)
     client.mock("apply_instance_file", None)
     local = LocalContext.from_dir(tmp_path)
-    if isinstance(client, TransferAsyncClient):
+    if isinstance(client, LiveAsyncClient):
         context = AsyncBuildContext(client, AsyncMemoryStore(), local, session_id="build")
         await FromKeyword(image_ref="base").execute_async(context)
     else:
@@ -92,7 +68,7 @@ async def test_headless_transfer_preserves_only_docker_env_and_commits_after_sav
     context.archives.append(directory_archive())
     await apply(context)
     (spawn,) = client.calls_for("spawn_instance")
-    assert spawn.args[0] == ""
+    assert spawn.kwargs["command"] == ""
     assert spawn.kwargs["env"] == {"SAVED": "value"}
     assert spawn.kwargs["cwd"] == "/work"
     assert spawn.kwargs["preserve_env"] is True
@@ -246,7 +222,7 @@ async def test_root_split_preserves_files_and_cross_tree_links(transfer_case, mo
 
 
 async def test_async_root_split_joins_worker_before_cancelling(tmp_path, monkeypatch):
-    client = TransferAsyncClient()
+    client = LiveAsyncClient()
     client.mock("ensure_file", FileResponse(uuid="plain", sha256="a" * 64, size=4))
     context = AsyncBuildContext(client, AsyncMemoryStore(), LocalContext.from_dir(tmp_path), session_id="build")
     loop = asyncio.get_running_loop()

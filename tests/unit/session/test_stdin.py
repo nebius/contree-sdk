@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from contree_client.models import StreamRepr
 
-from contree_sdk.session import ContreeAsyncSession, ContreeSession, StdinResult
+from contree_sdk.session import AsyncOperation, ContreeAsyncSession, ContreeSession, Operation, StdinResult
 from contree_sdk.session.base import exit_code_of
 from tests.unit.session.lazy_clients import event
 from tests.unit.session.stdin_clients import AsyncStdinClient, StdinClient
@@ -28,6 +28,90 @@ def assert_writes(client, payload, chunk_size):
     assert decoded[-1] == b""
     assert len(client.calls_for("follow_operation_events")) == 1
     assert client.calls_for("follow_operation_events")[0].kwargs == {}
+
+
+@pytest.mark.parametrize("reattached", [False, True], ids=["bound", "reattached"])
+@pytest.mark.parametrize("ready", [False, True], ids=["delayed-lifecycle", "known-lifecycle"])
+def test_sync_pipe_stdin_rejects_keepalive_root_without_stopping_vm(reattached, ready, monkeypatch):
+    client = StdinClient()
+    client.ready = ready
+    bound = ContreeSession(client, image="base").spawn("")
+    operation = Operation(client, bound.uuid) if reattached else bound
+    reader_started = threading.Event()
+    original_events = client.follow_operation_events
+
+    def events(*args, **kwargs):
+        reader_started.set()
+        yield from original_events(*args, **kwargs)
+
+    class UnopenedInput:
+        def __iter__(self):
+            pytest.fail("input must not be opened for a keep-alive root")
+
+    monkeypatch.setattr(client, "follow_operation_events", events)
+    if ready:
+        assert next(operation.events(timeout=1)).type == "lifecycle"
+    with ThreadPoolExecutor() as pool:
+        pipe = pool.submit(operation.pipe_stdin, UnopenedInput())
+        try:
+            assert reader_started.wait(1)
+            if not ready:
+                client.streams[operation.uuid].put(event("lifecycle"))
+            with pytest.raises(ValueError, match="no primary process"):
+                pipe.result(1)
+            assert not client.calls_for("operation_subprocess_stdin")
+            assert not client.calls_for("cancel_operation")
+            assert not client.calls_for("operation_subprocess_kill")
+            with operation:
+                handle = operation.run("cat", stdin_open=True)
+                assert operation.pipe_stdin([b"child"], spid=handle.spid).eof_sent
+                assert exit_code_of(handle.wait(timeout=1)) == 0
+                assert bytes(client.received) == b"child"
+        finally:
+            client.streams[operation.uuid].put(event("completion"))
+            operation.shutdown()
+
+
+@pytest.mark.parametrize("reattached", [False, True], ids=["bound", "reattached"])
+@pytest.mark.parametrize("ready", [False, True], ids=["delayed-lifecycle", "known-lifecycle"])
+async def test_async_pipe_stdin_rejects_keepalive_root_without_stopping_vm(reattached, ready, monkeypatch):
+    client = AsyncStdinClient()
+    client.ready = ready
+    bound = await ContreeAsyncSession(client, image="base").spawn("")
+    operation = AsyncOperation(client, bound.uuid) if reattached else bound
+    reader_started = asyncio.Event()
+    original_events = client.follow_operation_events
+
+    async def events(*args, **kwargs):
+        reader_started.set()
+        async for item in original_events(*args, **kwargs):
+            yield item
+
+    class UnopenedInput:
+        def __aiter__(self):
+            pytest.fail("input must not be opened for a keep-alive root")
+
+    monkeypatch.setattr(client, "follow_operation_events", events)
+    if ready:
+        assert (await anext(operation.events(timeout=1))).type == "lifecycle"
+    pipe = asyncio.create_task(operation.pipe_stdin(UnopenedInput()))
+    try:
+        await asyncio.wait_for(reader_started.wait(), 1)
+        if not ready:
+            await client.streams[operation.uuid].put(event("lifecycle"))
+        with pytest.raises(ValueError, match="no primary process"):
+            await asyncio.wait_for(pipe, 1)
+        assert not client.calls_for("operation_subprocess_stdin")
+        assert not client.calls_for("cancel_operation")
+        assert not client.calls_for("operation_subprocess_kill")
+        async with operation:
+            handle = await operation.run("cat", stdin_open=True)
+            assert (await operation.pipe_stdin(async_chunks(b"child"), spid=handle.spid)).eof_sent
+            assert exit_code_of(await handle.wait(timeout=1)) == 0
+            assert bytes(client.received) == b"child"
+    finally:
+        await client.streams[operation.uuid].put(event("completion"))
+        await operation.shutdown()
 
 
 @pytest.mark.parametrize(

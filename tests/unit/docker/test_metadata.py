@@ -47,7 +47,7 @@ def commands(ctx):
 
 
 def restore_sync(ctx, content):
-    with ctx.session.spawn("sleep", args=("infinity",)) as operation:
+    with ctx.session.spawn("") as operation:
         restore_metadata(ctx, operation, content)
         operation.signal("SIGTERM", spid=1)
         operation.wait()
@@ -55,7 +55,7 @@ def restore_sync(ctx, content):
 
 async def restore(ctx, content):
     if isinstance(ctx, AsyncBuildContext):
-        async with await ctx.session.spawn("sleep", args=("infinity",)) as operation:
+        async with await ctx.session.spawn("") as operation:
             await restore_metadata_async(ctx, operation, content)
             await operation.signal("SIGTERM", spid=1)
             await operation.wait()
