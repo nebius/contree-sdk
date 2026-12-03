@@ -176,6 +176,37 @@ class TestSimpleMode:
 
 
 class TestShutdown:
+    def test_wait_reports_eof_observer_error_after_reader_stop(self, client: ContreeClient):
+        import threading
+
+        observer_started = threading.Event()
+        release_observer = threading.Event()
+
+        def observe(event, error):
+            if event is None:
+                observer_started.set()
+                assert release_observer.wait(2)
+                raise OSError("observer cleanup failed")
+
+        mock_completion(client, operation_response(exit_code=0))
+        client.mock("cancel_operation", None)
+        operation = Operation(client, "op-1")
+        operation.add_observer(observe)
+
+        try:
+            next(operation.events(timeout=2))
+            assert observer_started.wait(2)
+            operation.cancel()
+            operation.stop_event_reader()
+        finally:
+            release_observer.set()
+            assert operation.consumer_thread is not None
+            operation.consumer_thread.join(2)
+
+        assert not operation.consumer_thread.is_alive()
+        with pytest.raises(OSError, match="observer cleanup failed"):
+            operation.wait(timeout=2)
+
     def test_shutdown_is_a_noop_once_terminal(self, client: ContreeClient):
         operation = Operation(client, "op-1")
         operation.terminal = True

@@ -14,6 +14,7 @@ from contree_sdk import AsyncLazySession, ContreeAsyncSession, RunRequest
 from contree_sdk.files import UploadedFile, UploadFileSpec
 from contree_sdk.session import AbstractSnapshotPolicy, CommandCountSnapshotPolicy, IdleSnapshotPolicy
 from contree_sdk.session.base import exit_code_of
+from contree_sdk.session.operation_async import AsyncOperation
 from contree_sdk.session.snapshot_policy import DurationSnapshotPolicy
 from tests.unit.session.factories import operation_response
 from tests.unit.session.lazy_clients import LiveAsyncClient, event
@@ -54,6 +55,59 @@ async def test_shared_vm_snapshot_and_next_image():
     assert lazy.worker is not None
     assert lazy.worker.done()
     assert len((await base.history())[0]) == 3
+
+
+@pytest.mark.parametrize("during_eof", [False, True], ids=["reading", "closing"])
+async def test_abort_closes_event_stream(during_eof, mocker):
+    client = LiveAsyncClient()
+    cancel = mocker.patch.object(client, "cancel_operation")
+    client.auto_exit = False
+    client.final_status = OperationStatus.EXECUTING
+    eof_started = asyncio.Event()
+    release_eof = asyncio.Event()
+
+    async def hold_eof(item, _error):
+        if item is None:
+            eof_started.set()
+            await release_eof.wait()
+
+    class Session(ContreeAsyncSession):
+        def create_operation(self, response, context):
+            operation = super().create_operation(response, context)
+            if during_eof:
+                assert isinstance(operation, AsyncOperation)
+                operation.shutdown_timeout = 0.02
+                operation.add_observer(hold_eof)
+            return operation
+
+    async with AsyncLazySession(Session(client, image="base")) as lazy:
+        child = await lazy.spawn("first")
+        operation = lazy.operation
+        assert isinstance(operation, AsyncOperation)
+        events = operation.events(spid=1, timeout=2)
+        assert (await anext(events)).type == "lifecycle"
+        if during_eof:
+            client.streams["op-1"].put_nowait(None)
+            await asyncio.wait_for(eof_started.wait(), 2)
+        abort = asyncio.create_task(lazy.abort())
+        try:
+            await asyncio.wait_for(asyncio.shield(abort), 2)
+            assert operation.consumer_task is not None
+            assert operation.consumer_task.done()
+            assert [item async for item in events] == []
+            with pytest.raises(RuntimeError, match="event stream is incomplete"):
+                await child.wait(timeout=2)
+            with pytest.raises(InterruptedError, match="cancellation was accepted"):
+                await operation.wait(timeout=2)
+            client.final_status = OperationStatus.CANCELLED
+            with pytest.raises(InterruptedError, match="was cancelled"):
+                await operation.wait(timeout=2)
+        finally:
+            release_eof.set()
+            client.streams["op-1"].put_nowait(None)
+            await abort
+        cancel.assert_awaited_once_with("op-1")
+        assert not client.calls_for("operation_subprocess_kill")
 
 
 @pytest.mark.parametrize("warm", [False, True])

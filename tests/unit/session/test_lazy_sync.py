@@ -13,7 +13,7 @@ from contree_client.models import (
 
 from contree_sdk import ContreeSession, LazySession, RunRequest
 from contree_sdk.files import UploadedFile, UploadFileSpec
-from contree_sdk.session import AbstractSnapshotPolicy, CommandCountSnapshotPolicy, IdleSnapshotPolicy
+from contree_sdk.session import AbstractSnapshotPolicy, CommandCountSnapshotPolicy, IdleSnapshotPolicy, Operation
 from contree_sdk.session.base import exit_code_of
 from contree_sdk.session.snapshot_policy import DurationSnapshotPolicy
 from tests.unit.session.factories import operation_response
@@ -56,6 +56,38 @@ def test_shared_vm_snapshot_and_next_image():
     assert lazy.worker is not None
     assert not lazy.worker.is_alive()
     assert len(base.history()[0]) == 3
+
+
+def test_abort_closes_event_subscription_without_waiting_for_eof(mocker):
+    client = LiveClient()
+    cancel = mocker.patch.object(client, "cancel_operation")
+    client.auto_exit = False
+    client.final_status = OperationStatus.EXECUTING
+    with LazySession(ContreeSession(client, image="base")) as lazy:
+        child = lazy.spawn("first")
+        operation = lazy.operation
+        assert isinstance(operation, Operation)
+        events = operation.events(spid=1, timeout=2)
+        assert next(events).type == "lifecycle"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                pool.submit(lazy.abort).result(timeout=2)
+                assert list(events) == []
+                with pytest.raises(RuntimeError, match="event stream is incomplete"):
+                    child.wait(timeout=2)
+                with pytest.raises(InterruptedError, match="cancellation was accepted"):
+                    operation.wait(timeout=2)
+                client.final_status = OperationStatus.CANCELLED
+                with pytest.raises(InterruptedError, match="was cancelled"):
+                    operation.wait(timeout=2)
+            finally:
+                # Release any blocking read before leaving the test.
+                client.streams["op-1"].put(None)
+        assert operation.consumer_thread is not None
+        operation.consumer_thread.join(timeout=2)
+        assert not operation.consumer_thread.is_alive()
+        cancel.assert_called_once_with("op-1")
+        assert not client.calls_for("operation_subprocess_kill")
 
 
 @pytest.mark.parametrize("warm", [False, True])
