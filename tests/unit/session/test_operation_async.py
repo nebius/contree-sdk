@@ -298,6 +298,43 @@ class TestShutdown:
         with pytest.raises(error, match=message):
             await operation.shutdown()
 
+    @pytest.mark.parametrize("phase", ["aclose", "observer"])
+    async def test_wait_reports_unexpected_cancellation_during_reader_cleanup(self, client, phase):
+        closing = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold_cleanup():
+            closing.set()
+            await release.wait()
+
+        class ClosingOperation(AsyncOperation):
+            async def open_event_stream(self):
+                try:
+                    yield make_event(1, "completion", ...)
+                finally:
+                    if phase == "aclose":
+                        await hold_cleanup()
+
+        async def observe(event, _error):
+            if event is None and phase == "observer":
+                await hold_cleanup()
+
+        client.mock("get_operation_status", operation_response())
+        client.mock("cancel_operation", None)
+        operation = ClosingOperation(client, "op-1")
+        operation.add_observer(observe)
+        waiter = asyncio.create_task(operation.wait(timeout=2))
+        try:
+            await asyncio.wait_for(closing.wait(), 1)
+            assert operation.consumer_task is not None
+            operation.consumer_task.cancel()
+            with pytest.raises(RuntimeError, match="operation event reader was cancelled"):
+                await waiter
+            assert not client.calls_for("get_operation_status")
+        finally:
+            release.set()
+            await asyncio.gather(waiter, return_exceptions=True)
+
 
 class TestRichMode:
     async def test_run_outside_with_block_raises(self, client: ContreeAsyncClient):

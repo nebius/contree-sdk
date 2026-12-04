@@ -14,7 +14,7 @@ from contextlib import suppress
 from typing import IO
 
 from contree_client.exceptions import ConflictError, TooEarlyError
-from contree_client.models import FileSpec, InstanceResult, OperationEvent, OperationResponse
+from contree_client.models import FileSpec, InstanceResult, OperationEvent, OperationResponse, OperationStatus
 from contree_client.types import ContreeAsyncClient
 
 from contree_sdk.compat import Self
@@ -64,6 +64,7 @@ class AsyncOperation(AsyncOperationContract):
         self.observers: list[AsyncOperationObserver] = []
         self.terminal_event = asyncio.Event()
         self.consumer_task: asyncio.Task[None] | None = None
+        self.reader_running = False
         self.reader_stop_requested = False
         self.lock = asyncio.Lock()
         self.history: list[OperationEvent] = []
@@ -248,6 +249,15 @@ class AsyncOperation(AsyncOperationContract):
                 await self.client.cancel_operation(self.uuid)
                 self.cancel_requested = True
 
+    def stop_event_reader(self) -> None:
+        """Interrupt an active read before shutdown waits for reader cleanup."""
+        if self.reader_stop_requested:
+            return
+        self.reader_stop_requested = True
+        # A reader that is starting or closing must run its EOF notification.
+        if self.reader_running and self.consumer_task is not None:
+            self.consumer_task.cancel()
+
     async def wait(self, *, timeout: float | None = None) -> InstanceResult:
         try:
             await self._start_reader()
@@ -263,7 +273,10 @@ class AsyncOperation(AsyncOperationContract):
             raise self.stream_error
         async with self.result_lock:
             if self.final_response is None:
-                self.final_response = await self.status()
+                response = await self.status()
+                if self.reader_stop_requested and self.cancel_requested and response.status in OperationStatus.active():
+                    raise InterruptedError(f"operation {self.uuid} cancellation was accepted")
+                self.final_response = response
             return instance_result(self.final_response)
 
     async def __aenter__(self) -> Self:
@@ -297,8 +310,15 @@ class AsyncOperation(AsyncOperationContract):
         # pending_events if run() hasn't registered one yet (see __init__)
         source: AsyncIterator[OperationEvent] | None = None
         try:  # noqa: PLW0717 - one event stream must have one error and cleanup boundary
+            if self.reader_stop_requested:
+                return
+            self.reader_running = True
             source = self.open_event_stream()
-            async for event in source:
+            while not self.reader_stop_requested:
+                event = await anext(source, None)
+                # A read can return an event even when cancellation races with it.
+                if event is None or self.reader_stop_requested:
+                    break
                 for observer in self.observers:
                     await observer(event, None)
                 async with self.changed:
@@ -314,6 +334,11 @@ class AsyncOperation(AsyncOperationContract):
         except Exception as error:
             self.stream_error = error
         finally:
+            self.reader_running = False
+            await self._finish_event_reader(source)
+
+    async def _finish_event_reader(self, source: AsyncIterator[OperationEvent] | None) -> None:
+        try:  # noqa: PLW0717 - record cancellation from either cleanup step before publishing EOF
             await self._close_event_stream(source)
             for observer in self.observers:
                 try:
@@ -321,6 +346,11 @@ class AsyncOperation(AsyncOperationContract):
                 except Exception as error:  # noqa: PERF203 - notify remaining observers after an error
                     if self.stream_error is None:
                         self.stream_error = error
+        except asyncio.CancelledError:
+            if not self.reader_stop_requested and self.stream_error is None:
+                self.stream_error = RuntimeError("operation event reader was cancelled")
+            raise
+        finally:
             async with self.lock:
                 self.terminal = True
                 for target in self.queues.values():
@@ -452,6 +482,7 @@ class AsyncOperation(AsyncOperationContract):
         finally:
             if self.consumer_task is not None:
                 try:
+                    # A stop request can still leave the reader in stream or observer cleanup.
                     await asyncio.wait({self.consumer_task}, timeout=self.shutdown_timeout)
                 finally:
                     if not self.consumer_task.done():
