@@ -49,24 +49,24 @@ async def backend(tmp_path, monkeypatch):
         (
             {"cpus": 1, "memory_mb": 1024, "storage_mb": 4096},
             {},
-            InstanceResourcesLimits(cpu=1, memory_mib=1024, max_layer_bytes=4096 * 1024**2),
+            InstanceResourcesLimits(cpu=1, vm_memory_mib=1024, max_layer_bytes=4096 * 1024**2),
         ),
         ({"storage_mb": 1537}, {}, InstanceResourcesLimits(max_layer_bytes=1537 * 1024**2)),
         (
             {"cpus": 1, "memory_mb": 1024, "storage_mb": 4096},
             {
                 "override_cpus": 2,
-                "override_memory_mb": 3072,
+                "override_memory_mb": 5120,
                 "override_storage_mb": 2048,
                 "cpu_enforcement_policy": "limit",
                 "memory_enforcement_policy": "limit",
             },
-            InstanceResourcesLimits(cpu=2, memory_mib=3072, max_layer_bytes=2048 * 1024**2),
+            InstanceResourcesLimits(cpu=2, vm_memory_mib=5120, max_layer_bytes=2048 * 1024**2),
         ),
         (
             {"cpus": 2, "memory_mb": 3072},
             {"cpu_enforcement_policy": "ignore"},
-            InstanceResourcesLimits(memory_mib=3072),
+            InstanceResourcesLimits(vm_memory_mib=3072),
         ),
         ({"cpus": 2, "memory_mb": 3072}, {"memory_enforcement_policy": "ignore"}, InstanceResourcesLimits(cpu=2)),
         (
@@ -215,7 +215,7 @@ async def test_exec_resumes_after_idle_snapshot(backend):
         assert len(spawns) == 2
         assert spawns[-1].kwargs["image"] == "image-op-1"
         assert all(
-            call.kwargs["resources_limits"] == InstanceResourcesLimits(cpu=2, memory_mib=3072) for call in spawns
+            call.kwargs["resources_limits"] == InstanceResourcesLimits(cpu=2, vm_memory_mib=3072) for call in spawns
         )
     finally:
         await env.stop()
