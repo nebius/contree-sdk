@@ -147,7 +147,11 @@ class ConTreeEnvironment(BaseEnvironment):
             self.environment_dir, docker_image=docker_image, force_build=force_build
         ):
             contree_image = await async_import_image(
-                docker_image, client=client, timeout=self.IMAGE_IMPORT_TIMEOUT_SEC, cache_ttl=None
+                docker_image,
+                client=client,
+                timeout=self.IMAGE_IMPORT_TIMEOUT_SEC,
+                cache_ttl=None,
+                no_cache=force_build,
             )
         else:
             contree_image = await async_build_image(

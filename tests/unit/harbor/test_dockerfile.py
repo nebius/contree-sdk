@@ -52,6 +52,7 @@ async def docker_environment(tmp_path, monkeypatch, client):
         (None, True, False, True),
         ("alpine:latest", True, False, False),
         ("alpine:latest", True, True, True),
+        ("alpine:latest", False, False, False),
         ("alpine:latest", False, True, False),
     ],
 )
@@ -69,7 +70,11 @@ async def test_image_source_selection(docker_environment, client, docker_image, 
         import_image.assert_not_awaited()
     else:
         import_image.assert_awaited_once_with(
-            docker_image, client=client, timeout=environment.IMAGE_IMPORT_TIMEOUT_SEC, cache_ttl=None
+            docker_image,
+            client=client,
+            timeout=environment.IMAGE_IMPORT_TIMEOUT_SEC,
+            cache_ttl=None,
+            no_cache=force_build,
         )
         build_image.assert_not_awaited()
     assert factory.call_args.kwargs["image"] == ("built-image" if build else "imported-image")
