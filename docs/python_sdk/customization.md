@@ -413,6 +413,10 @@ It delegates request policy and operation creation to the wrapped session. Overr
 supplying a primary process. See
 {doc}`reference/session` for the public snapshot-policy interface.
 
+After the server accepts cancellation during `abort()`, a custom operation can
+override `stop_event_reader()` to end local subscriptions promptly. The lazy
+session then calls `shutdown()` for cleanup.
+
 ## Resolve application-specific image names
 
 A sync override runs during session construction. An async override runs during

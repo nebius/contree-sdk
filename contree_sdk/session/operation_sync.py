@@ -10,7 +10,7 @@ from contextlib import suppress
 from typing import IO
 
 from contree_client.exceptions import ConflictError, TooEarlyError
-from contree_client.models import FileSpec, InstanceResult, OperationEvent, OperationResponse
+from contree_client.models import FileSpec, InstanceResult, OperationEvent, OperationResponse, OperationStatus
 from contree_client.types import ContreeSyncClient
 
 from contree_sdk.compat import Self
@@ -59,6 +59,7 @@ class Operation(OperationContract):
         self.stream_error: Exception | None = None
         self.observers: list[OperationObserver] = []
         self.consumer_thread: threading.Thread | None = None
+        self.reader_stop_requested = False
         self.lock = threading.Lock()
         self.history: list[OperationEvent] = []
         self.spawned: set[int] = set()
@@ -90,7 +91,7 @@ class Operation(OperationContract):
 
     def _start_reader(self) -> None:
         with self.lock:
-            if self.consumer_thread is None:
+            if self.consumer_thread is None and not self.reader_stop_requested:
                 self.consumer_thread = threading.Thread(target=self.pump, daemon=True)
                 self.consumer_thread.start()
 
@@ -226,6 +227,12 @@ class Operation(OperationContract):
                 self.client.cancel_operation(self.uuid)
                 self.cancel_requested = True
 
+    def stop_event_reader(self) -> None:
+        """Close local subscriptions and let any in-flight blocking read unwind."""
+        with self.changed:
+            self.reader_stop_requested = True
+            self._finish_reader_locked()
+
     def wait(self, *, timeout: float | None = None) -> InstanceResult:
         try:
             self._start_reader()
@@ -242,7 +249,10 @@ class Operation(OperationContract):
             raise self.stream_error
         with self.result_lock:
             if self.final_response is None:
-                self.final_response = self.status()
+                response = self.status()
+                if self.reader_stop_requested and self.cancel_requested and response.status in OperationStatus.active():
+                    raise InterruptedError(f"operation {self.uuid} cancellation was accepted")
+                self.final_response = response
             return instance_result(self.final_response)
 
     def __enter__(self) -> Self:
@@ -276,18 +286,27 @@ class Operation(OperationContract):
         # pending_events if run() hasn't registered one yet (see __init__)
         source: Iterator[OperationEvent] | None = None
         try:  # noqa: PLW0717 - one event stream must have one error and cleanup boundary
+            if self.reader_stop_requested:
+                return
             source = self.open_event_stream()
-            for event in source:
+            while not self.reader_stop_requested:
+                event = next(source, None)
+                if event is None or self.reader_stop_requested:
+                    break
                 for observer in self.observers:
                     observer(event, None)
                 with self.changed:
+                    if self.reader_stop_requested:
+                        break
                     self._remember_event(event)
                     self.changed.notify_all()
                 if event.type == "completion":
                     break
                 self.route_event(event)
         except Exception as error:
-            self.stream_error = error
+            with self.changed:
+                if not self.reader_stop_requested:
+                    self.stream_error = error
         finally:
             self._close_event_stream(source)
             for observer in self.observers:
@@ -297,14 +316,21 @@ class Operation(OperationContract):
                     if self.stream_error is None:
                         self.stream_error = error
             with self.changed:
-                self.terminal = True
-                for target in self.queues.values():
-                    target.put(None)
-                self.terminal_event.set()
-                self.changed.notify_all()
+                self._finish_reader_locked()
+
+    def _finish_reader_locked(self) -> None:
+        if self.terminal:
+            return
+        self.terminal = True
+        for target in self.queues.values():
+            target.put(None)
+        self.terminal_event.set()
+        self.changed.notify_all()
 
     def route_event(self, event: OperationEvent) -> None:
         with self.lock:
+            if self.reader_stop_requested:
+                return
             if event.type == "size_cap":
                 self.size_cap = event
                 for target in (*self.queues.values(), *self.pending_events.values()):
@@ -330,7 +356,7 @@ class Operation(OperationContract):
             try:
                 close()
             except Exception as error:
-                if self.stream_error is None:
+                if self.stream_error is None and not self.reader_stop_requested:
                     self.stream_error = error
 
     def claim_queue(self, spid: int) -> queue.Queue[OperationEvent | None]:
@@ -419,7 +445,7 @@ class Operation(OperationContract):
                     if not self.terminal:
                         self.cancel()
         finally:
-            if self.consumer_thread is not None:
+            if self.consumer_thread is not None and not self.reader_stop_requested:
                 self.consumer_thread.join(timeout=self.shutdown_timeout)
         if self.stream_error is not None:
             raise self.stream_error

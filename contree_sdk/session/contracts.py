@@ -100,6 +100,12 @@ class OperationContract(ABC):
     @abstractmethod
     def cancel(self) -> None: ...
 
+    def stop_event_reader(self) -> None:  # noqa: B027 - optional hook for existing operation implementations
+        """Request local event stream closure after cancellation is accepted.
+
+        Implementations that rely on shutdown to close their reader may leave this as a no-op.
+        """
+
     @abstractmethod
     def wait(self, *, timeout: float | None = None) -> InstanceResult: ...
 
@@ -174,6 +180,12 @@ class AsyncOperationContract(ABC):
 
     @abstractmethod
     async def cancel(self) -> None: ...
+
+    def stop_event_reader(self) -> None:  # noqa: B027 - optional hook for existing operation implementations
+        """Request local event stream closure after cancellation is accepted.
+
+        Implementations that rely on shutdown to close their reader may leave this as a no-op.
+        """
 
     @abstractmethod
     async def wait(self, *, timeout: float | None = None) -> InstanceResult: ...

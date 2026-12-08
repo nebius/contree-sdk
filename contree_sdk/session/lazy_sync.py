@@ -476,7 +476,11 @@ class LazySession(SyncExecutor):  # noqa: PLR0904 - public lifecycle and inspect
             self.worker.join()
 
     def abort(self) -> None:
-        """Discard unsaved work and close. An already running snapshot finishes first."""
+        """Discard unsaved work and close. An already running snapshot finishes first.
+
+        After cancellation is accepted, SDK event subscriptions close immediately.
+        A blocking transport read releases its connection when it returns.
+        """
         with self.condition:
             self.condition.wait_for(lambda: self.state.phase != "snapshotting")
             operation = self.operation
@@ -488,6 +492,7 @@ class LazySession(SyncExecutor):  # noqa: PLR0904 - public lifecycle and inspect
             if operation is not None:
                 try:
                     operation.cancel()
+                    operation.stop_event_reader()
                 finally:
                     try:
                         operation.shutdown()

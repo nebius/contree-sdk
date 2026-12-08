@@ -496,7 +496,10 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
             await asyncio.shield(self.worker)
 
     async def abort(self) -> None:
-        """Discard unsaved work and close. An already running snapshot finishes first."""
+        """Discard unsaved work and close. An already running snapshot finishes first.
+
+        After cancellation is accepted, close the event reader without waiting for EOF.
+        """
         async with self.condition:
             await self.condition.wait_for(lambda: self.state.phase != "snapshotting")
             operation = self.operation
@@ -508,6 +511,7 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
             if operation is not None:
                 try:
                     await operation.cancel()
+                    operation.stop_event_reader()
                 finally:
                     try:
                         await operation.shutdown()
