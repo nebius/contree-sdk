@@ -10,11 +10,11 @@ from contextlib import suppress
 from typing import IO
 
 from contree_client.exceptions import ConflictError, TooEarlyError
-from contree_client.models import FileSpec, InstanceResult, OperationEvent, OperationResponse
+from contree_client.models import TERMINAL_STATUSES, FileSpec, InstanceResult, OperationEvent, OperationResponse
 from contree_client.types import ContreeSyncClient
 
 from contree_sdk.compat import Self
-from contree_sdk.execution import OperationContext
+from contree_sdk.execution import OperationContext, ShutdownMode, validate_shutdown_mode
 from contree_sdk.session.base import encode_stdin_chunk, instance_result, stream_repr_for_stdin, write_stream_chunk
 from contree_sdk.session.contracts import OperationContract, OperationObserver, SubprocessContract
 from contree_sdk.session.live_files import validate_live_files
@@ -36,6 +36,7 @@ class Operation(OperationContract):
         *,
         timeout: float | None = None,
         shutdown_timeout: float = 10.0,
+        shutdown_mode: ShutdownMode = "graceful",
         files: tuple[str, ...] = (),
         context: OperationContext | None = None,
     ) -> None:
@@ -43,6 +44,8 @@ class Operation(OperationContract):
         self.uuid = operation_uuid
         self.timeout = timeout
         self.shutdown_timeout = shutdown_timeout
+        validate_shutdown_mode(shutdown_mode)
+        self._shutdown_mode = shutdown_mode
         # destination paths already uploaded for this spawn (set by ContreeSession.spawn(),
         # so commit_result() can record them without uploading the same content again)
         self.context = context
@@ -241,9 +244,12 @@ class Operation(OperationContract):
         if self.stream_error is not None:
             raise self.stream_error
         with self.result_lock:
-            if self.final_response is None:
-                self.final_response = self.status()
-            return instance_result(self.final_response)
+            response = self.final_response
+            if response is None:
+                response = self.status()
+                if self.shutdown_mode != "immediate" or response.status in TERMINAL_STATUSES:
+                    self.final_response = response
+            return instance_result(response)
 
     def __enter__(self) -> Self:
         self.entered = True
@@ -276,18 +282,26 @@ class Operation(OperationContract):
         # pending_events if run() hasn't registered one yet (see __init__)
         source: Iterator[OperationEvent] | None = None
         try:  # noqa: PLW0717 - one event stream must have one error and cleanup boundary
+            if self.terminal_event.is_set():
+                return
             source = self.open_event_stream()
             for event in source:
+                if self.terminal_event.is_set():
+                    break
                 for observer in self.observers:
                     observer(event, None)
                 with self.changed:
+                    if self.terminal:
+                        break
                     self._remember_event(event)
                     self.changed.notify_all()
                 if event.type == "completion":
                     break
                 self.route_event(event)
         except Exception as error:
-            self.stream_error = error
+            with self.changed:
+                if not self.terminal:
+                    self.stream_error = error
         finally:
             self._close_event_stream(source)
             for observer in self.observers:
@@ -296,12 +310,17 @@ class Operation(OperationContract):
                 except Exception as error:  # noqa: PERF203 - notify remaining observers after an error
                     if self.stream_error is None:
                         self.stream_error = error
-            with self.changed:
-                self.terminal = True
-                for target in self.queues.values():
-                    target.put(None)
-                self.terminal_event.set()
-                self.changed.notify_all()
+            self._finish_reader()
+
+    def _finish_reader(self) -> None:
+        with self.changed:
+            if self.terminal:
+                return
+            self.terminal = True
+            for target in self.queues.values():
+                target.put(None)
+            self.terminal_event.set()
+            self.changed.notify_all()
 
     def route_event(self, event: OperationEvent) -> None:
         with self.lock:
@@ -330,8 +349,9 @@ class Operation(OperationContract):
             try:
                 close()
             except Exception as error:
-                if self.stream_error is None:
-                    self.stream_error = error
+                with self.changed:
+                    if not self.terminal and self.stream_error is None:
+                        self.stream_error = error
 
     def claim_queue(self, spid: int) -> queue.Queue[OperationEvent | None]:
         # registers spid's queue, flushing anything pump() buffered for it before this
@@ -405,7 +425,32 @@ class Operation(OperationContract):
         """
         return SubprocessHandle(self, spid, events_queue)
 
+    def _shutdown_immediately(self) -> None:
+        try:
+            self.cancel()
+        except ConflictError:
+            response = self.final_response
+            status = response.status if response is not None else None
+            if status not in TERMINAL_STATUSES:
+                with suppress(Exception):
+                    status = self.status().status
+            if status not in TERMINAL_STATUSES:
+                raise
+            # A confirmed terminal status also makes another DELETE unnecessary.
+            with self.cancel_lock:
+                self.cancel_requested = True
+        finally:
+            self._finish_reader()
+
     def shutdown(self) -> None:
+        if self.shutdown_mode == "immediate":
+            self._shutdown_immediately()
+        else:
+            self._shutdown_gracefully()
+        if self.stream_error is not None:
+            raise self.stream_error
+
+    def _shutdown_gracefully(self) -> None:
         try:
             if self.stream_error is not None:
                 self.cancel()
@@ -421,8 +466,6 @@ class Operation(OperationContract):
         finally:
             if self.consumer_thread is not None:
                 self.consumer_thread.join(timeout=self.shutdown_timeout)
-        if self.stream_error is not None:
-            raise self.stream_error
 
 
 class SubprocessHandle(SubprocessContract):

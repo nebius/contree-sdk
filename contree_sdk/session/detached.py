@@ -17,7 +17,9 @@ def operation_record(uuid: str, context: OperationContext, *, endpoint: str) -> 
         raise ValueError("detached operations require a source history entry and branch")
     request = context.request
     data = {
-        field.name: getattr(request, field.name) for field in fields(request) if field.name not in {"stdin", "files"}
+        field.name: getattr(request, field.name)
+        for field in fields(request)
+        if field.name not in {"stdin", "files", "shutdown_mode"}
     }
     data["args"] = list(request.args)
     data["timeout"] = request.timeout_seconds

@@ -9,7 +9,7 @@ from typing import IO
 from contree_client.models import FileSpec, InstanceResult, OperationEvent, OperationResponse
 
 from contree_sdk.compat import Self
-from contree_sdk.execution import OperationContext
+from contree_sdk.execution import OperationContext, ShutdownMode
 from contree_sdk.session.stdin import DEFAULT_STDIN_CHUNK_SIZE, StdinResult
 
 
@@ -60,6 +60,12 @@ class OperationContract(ABC):
     uuid: str
     context: OperationContext | None
     response: OperationResponse | None
+    _shutdown_mode: ShutdownMode = "graceful"
+
+    @property
+    def shutdown_mode(self) -> ShutdownMode:
+        """The mode selected when the handle was created."""
+        return self._shutdown_mode
 
     @abstractmethod
     def apply_files(self, files: Mapping[str, FileSpec]) -> None: ...
@@ -135,6 +141,12 @@ class AsyncOperationContract(ABC):
     uuid: str
     context: OperationContext | None
     response: OperationResponse | None
+    _shutdown_mode: ShutdownMode = "graceful"
+
+    @property
+    def shutdown_mode(self) -> ShutdownMode:
+        """The mode selected when the handle was created."""
+        return self._shutdown_mode
 
     @abstractmethod
     async def apply_files(self, files: Mapping[str, FileSpec]) -> None: ...

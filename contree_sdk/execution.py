@@ -11,12 +11,21 @@ from datetime import timedelta
 from pathlib import PurePosixPath
 from shlex import quote
 from types import MappingProxyType
+from typing import Literal
 
 from contree_client.models import InstanceResourcesLimits, InstanceResult, InstanceResultState, StreamRepr
 
 from contree_sdk.exceptions import FileWriteError
 from contree_sdk.files import InputSource, RunFiles, StagedFile
 from contree_sdk.store.tree import new_node_id
+
+
+ShutdownMode = Literal["graceful", "immediate"]
+
+
+def validate_shutdown_mode(mode: ShutdownMode) -> None:
+    if mode not in {"graceful", "immediate"}:
+        raise ValueError(f"unknown operation shutdown mode: {mode!r}")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -27,6 +36,7 @@ class RunRequest:
     are copied at construction. File sources and stdin remain caller-owned.
     Exactly one of ``command`` and ``shell`` must be supplied. Results are saved
     by default; use ``disposable=True`` to leave session history unchanged.
+    ``shutdown_mode`` selects the local lifecycle policy for an operation handle.
     """
 
     command: str | None = None
@@ -41,6 +51,7 @@ class RunRequest:
     files: RunFiles = None
     timeout: float | timedelta | None = None
     disposable: bool = False
+    shutdown_mode: ShutdownMode = "graceful"
     truncate_output_at: int | None = None
     preserve_env: bool = False
     preserve_cwd: bool = False
@@ -52,6 +63,7 @@ class RunRequest:
     def __post_init__(self) -> None:
         if (self.command is None) == (self.shell is None):
             raise ValueError("provide exactly one of command or shell")
+        validate_shutdown_mode(self.shutdown_mode)
         object.__setattr__(self, "args", tuple(self.args))
         if self.env is not None:
             object.__setattr__(self, "env", MappingProxyType(dict(self.env)))

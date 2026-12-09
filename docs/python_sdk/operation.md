@@ -103,8 +103,8 @@ assert capsys.readouterr().out == "Hello from a subprocess!\n"
 
 ::::
 
-On context exit, the SDK requests shutdown and waits, then attempts cancellation
-if needed. This also happens when the block raises an exception.
+By default, on context exit the SDK requests graceful shutdown and waits, then
+attempts cancellation if needed. This also happens when the block raises an exception.
 The subprocess shares the operation's live filesystem. It has its own `spid` and
 result, but no separate session-history entry.
 
@@ -230,9 +230,15 @@ if the caller cancels again during cleanup. Cleanup can extend a timeout while
 cancellation requests and reader shutdown finish. These helpers do not close a
 client supplied by the caller.
 
-Synchronous shutdown waits for the reader thread for a bounded time. It cannot
-interrupt an arbitrary blocking event source. If the source remains blocked,
-the thread exits only when that source returns or raises.
+Choose `shutdown_mode="immediate"` when spawning or constructing an operation to
+request cancellation directly at shutdown or context exit. Once the service accepts
+the request, the SDK closes local event subscriptions without waiting for SSE to
+end. A prior accepted `cancel()` is reused. The service may finish stopping the VM
+after the SDK returns.
+
+Graceful synchronous shutdown waits for the reader thread for a bounded time.
+With immediate shutdown, a blocked read can keep the thread and transport open
+until the event source returns or raises.
 
 Sharing applies to one `Operation` or `AsyncOperation` object. Constructing another
 handle for the same UUID creates a separate owner and can open another stream.
