@@ -1,3 +1,10 @@
+from contree_client.exceptions import UnprocessableEntityError
+
+
+class SubprocessCreateRejectedError(UnprocessableEntityError):
+    """The subprocess creation RPC rejected the command before a process started."""
+
+
 class FailedOperationError(Exception):
     """An operation reached a terminal non-SUCCESS status with no result at all.
 
