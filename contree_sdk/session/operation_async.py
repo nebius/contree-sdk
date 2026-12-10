@@ -14,11 +14,11 @@ from contextlib import suppress
 from typing import IO
 
 from contree_client.exceptions import ConflictError, TooEarlyError
-from contree_client.models import FileSpec, InstanceResult, OperationEvent, OperationResponse
+from contree_client.models import TERMINAL_STATUSES, FileSpec, InstanceResult, OperationEvent, OperationResponse
 from contree_client.types import ContreeAsyncClient
 
 from contree_sdk.compat import Self
-from contree_sdk.execution import OperationContext
+from contree_sdk.execution import OperationContext, ShutdownMode, validate_shutdown_mode
 from contree_sdk.session.base import encode_stdin_chunk, instance_result, stream_repr_for_stdin, write_stream_chunk
 from contree_sdk.session.contracts import AsyncOperationContract, AsyncOperationObserver, AsyncSubprocessContract
 from contree_sdk.session.live_files import validate_live_files
@@ -40,6 +40,7 @@ class AsyncOperation(AsyncOperationContract):
         *,
         timeout: float | None = None,
         shutdown_timeout: float = 10.0,
+        shutdown_mode: ShutdownMode = "graceful",
         files: tuple[str, ...] = (),
         context: OperationContext | None = None,
     ) -> None:
@@ -47,6 +48,8 @@ class AsyncOperation(AsyncOperationContract):
         self.uuid = operation_uuid
         self.timeout = timeout
         self.shutdown_timeout = shutdown_timeout
+        validate_shutdown_mode(shutdown_mode)
+        self._shutdown_mode = shutdown_mode
         # destination paths already uploaded for this spawn (set by ContreeAsyncSession.spawn(),
         # so commit_result() can record them without uploading the same content again)
         self.context = context
@@ -65,6 +68,8 @@ class AsyncOperation(AsyncOperationContract):
         self.terminal_event = asyncio.Event()
         self.consumer_task: asyncio.Task[None] | None = None
         self.reader_stop_requested = False
+        self._reader_started = False
+        self._reader_cleanup_started = False
         self.lock = asyncio.Lock()
         self.history: list[OperationEvent] = []
         self.spawned: set[int] = set()
@@ -262,9 +267,12 @@ class AsyncOperation(AsyncOperationContract):
         if self.stream_error is not None:
             raise self.stream_error
         async with self.result_lock:
-            if self.final_response is None:
-                self.final_response = await self.status()
-            return instance_result(self.final_response)
+            response = self.final_response
+            if response is None:
+                response = await self.status()
+                if self.shutdown_mode != "immediate" or response.status in TERMINAL_STATUSES:
+                    self.final_response = response
+            return instance_result(response)
 
     async def __aenter__(self) -> Self:
         self.entered = True
@@ -295,6 +303,7 @@ class AsyncOperation(AsyncOperationContract):
         # event, since `completion` carries no spid at all), demultiplexed by spid
         # into whichever queue `run()` registered for that spid - or buffered in
         # pending_events if run() hasn't registered one yet (see __init__)
+        self._reader_started = True
         source: AsyncIterator[OperationEvent] | None = None
         try:  # noqa: PLW0717 - one event stream must have one error and cleanup boundary
             source = self.open_event_stream()
@@ -314,6 +323,7 @@ class AsyncOperation(AsyncOperationContract):
         except Exception as error:
             self.stream_error = error
         finally:
+            self._reader_cleanup_started = True
             await self._close_event_stream(source)
             for observer in self.observers:
                 try:
@@ -321,13 +331,16 @@ class AsyncOperation(AsyncOperationContract):
                 except Exception as error:  # noqa: PERF203 - notify remaining observers after an error
                     if self.stream_error is None:
                         self.stream_error = error
-            async with self.lock:
-                self.terminal = True
-                for target in self.queues.values():
-                    target.put_nowait(None)
-            async with self.changed:
-                self.terminal_event.set()
-                self.changed.notify_all()
+            await self._finish_reader()
+
+    async def _finish_reader(self) -> None:
+        async with self.lock:
+            self.terminal = True
+            for target in self.queues.values():
+                target.put_nowait(None)
+        async with self.changed:
+            self.terminal_event.set()
+            self.changed.notify_all()
 
     async def route_event(self, event: OperationEvent) -> None:
         async with self.lock:
@@ -435,7 +448,35 @@ class AsyncOperation(AsyncOperationContract):
         """
         return AsyncSubprocessHandle(self, spid, events_queue)
 
+    async def _shutdown_immediately(self) -> None:
+        try:
+            await self.cancel()
+        except ConflictError:
+            response = self.final_response
+            status = response.status if response is not None else None
+            if status not in TERMINAL_STATUSES:
+                with suppress(Exception):
+                    status = (await self.status()).status
+            if status not in TERMINAL_STATUSES:
+                raise
+            # A confirmed terminal status also makes another DELETE unnecessary.
+            self.cancel_requested = True
+        finally:
+            if self.consumer_task is not None and not self.reader_stop_requested and not self._reader_cleanup_started:
+                self.reader_stop_requested = True
+                self.consumer_task.cancel()
+                if not self._reader_started:
+                    await self._finish_reader()
+
     async def shutdown(self) -> None:
+        if self.shutdown_mode == "immediate":
+            await self._shutdown_immediately()
+        else:
+            await self._shutdown_gracefully()
+        if self.stream_error is not None:
+            raise self.stream_error
+
+    async def _shutdown_gracefully(self) -> None:
         try:
             if self.stream_error is not None:
                 await self.cancel()
@@ -459,8 +500,6 @@ class AsyncOperation(AsyncOperationContract):
                         self.consumer_task.cancel()
                     with suppress(asyncio.CancelledError):
                         await self.consumer_task
-        if self.stream_error is not None:
-            raise self.stream_error
 
 
 class AsyncSubprocessHandle(AsyncSubprocessContract):

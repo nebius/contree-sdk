@@ -22,7 +22,7 @@ from contree_client.models import (
 )
 from contree_client.types import ContreeSyncClient
 
-from contree_sdk.execution import OperationContext, RunRequest, SyncExecutor
+from contree_sdk.execution import OperationContext, RunRequest, ShutdownMode, SyncExecutor
 from contree_sdk.files import ClientFileTransfer, InputSource, RunFiles, StagedFile, SyncFileTransfer
 from contree_sdk.inspection import ImageInspector
 from contree_sdk.session.base import exit_code_of, instance_result, new_session_id, require_str, stream_repr_for_stdin
@@ -157,6 +157,7 @@ class ContreeSession(SyncExecutor):  # noqa: PLR0904 - public extension contract
         files: RunFiles = None,
         timeout: float | timedelta | None = None,
         disposable: bool = False,
+        shutdown_mode: ShutdownMode = "graceful",
         truncate_output_at: int | None = None,
         preserve_env: bool = False,
         preserve_cwd: bool = False,
@@ -180,6 +181,7 @@ class ContreeSession(SyncExecutor):  # noqa: PLR0904 - public extension contract
             files=files,
             timeout=timeout,
             disposable=disposable,
+            shutdown_mode=shutdown_mode,
             truncate_output_at=truncate_output_at,
             preserve_env=preserve_env,
             preserve_cwd=preserve_cwd,
@@ -907,7 +909,13 @@ class ContreeSession(SyncExecutor):  # noqa: PLR0904 - public extension contract
 
         """
         uuid = require_str(response.uuid, "spawn_instance response missing operation uuid")
-        return Operation(self.client, uuid, timeout=context.request.timeout_seconds, context=context)
+        return Operation(
+            self.client,
+            uuid,
+            timeout=context.request.timeout_seconds,
+            shutdown_mode=context.request.shutdown_mode,
+            context=context,
+        )
 
     def execute(self, request: RunRequest, *, branch: str | None = None) -> InstanceResult:
         """Run a request to completion and commit its effective non-disposable result.

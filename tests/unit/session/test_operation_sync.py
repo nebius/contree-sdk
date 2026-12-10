@@ -1,9 +1,11 @@
 import io
 import queue
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import pytest
-from contree_client.exceptions import TooEarlyError
+from contree_client.exceptions import APIConnectionError, ConflictError, ServerError, TooEarlyError
 from contree_client.models import (
     EventDataSizeCap,
     EventDataStream,
@@ -11,15 +13,18 @@ from contree_client.models import (
     InstanceResult,
     OperationEvent,
     OperationEventType,
+    OperationStatus,
     StreamRepr,
 )
 from contree_client.testing import ContreeClient
 
+from contree_sdk import ContreeSession
+from contree_sdk.exceptions import FailedOperationError
 from contree_sdk.execution import OperationContext, RunRequest
 from contree_sdk.session import SubprocessHandle
 from contree_sdk.session.base import or_none
 from contree_sdk.session.operation_sync import Operation
-from tests.unit.session.factories import mock_completion, operation_response
+from tests.unit.session.factories import mock_completion, operation_response, spawn_response
 from tests.unit.session.lazy_clients import LiveClient
 from tests.unit.session.lazy_clients import event as live_event
 
@@ -216,9 +221,316 @@ class TestShutdown:
         operation.shutdown()
         assert len(client.calls_for("cancel_operation")) == 2
 
-    def test_shutdown_signals_then_cancels_if_deadline_passes(self, client, monkeypatch):
-        import threading
+    @pytest.mark.parametrize("explicit_shutdown", [False, True])
+    def test_immediate_shutdown_discards_non_disposable_vm(self, client, monkeypatch, explicit_shutdown):
+        stalled, release = threading.Event(), threading.Event()
 
+        def follow_events(_operation_id):
+            yield live_event("spawn")
+            stalled.set()
+            assert release.wait(5)
+
+        def unexpected_join(*args, **kwargs):
+            pytest.fail("immediate shutdown joined the blocked reader")
+
+        client.mock("resolve_image", "base")
+        client.mock("spawn_instance", spawn_response())
+        client.mock("cancel_operation", None)
+        monkeypatch.setattr(client, "follow_operation_events", follow_events)
+        session = ContreeSession(client, image="base")
+        operation = session.spawn("sleep", args=["60"], disposable=False, shutdown_mode="immediate")
+        assert isinstance(operation, Operation)
+        try:
+            with monkeypatch.context() as patch, operation:
+                events = operation.events(timeout=2)
+                assert next(events).type == "spawn"
+                assert stalled.wait(2)
+                assert operation.consumer_thread is not None
+                patch.setattr(operation.consumer_thread, "join", unexpected_join)
+                if explicit_shutdown:
+                    operation.shutdown()
+                    assert len(client.calls_for("cancel_operation")) == 1
+
+            with pytest.raises(StopIteration):
+                next(events)
+            assert not release.is_set()
+        finally:
+            release.set()
+            if operation.consumer_thread is not None:
+                operation.consumer_thread.join(2)
+                assert not operation.consumer_thread.is_alive()
+
+        assert client.calls_for("spawn_instance")[0].kwargs["disposable"] is False
+        (cancel,) = client.calls_for("cancel_operation")
+        assert cancel.args == ("op-1",)
+        assert not client.calls_for("operation_subprocess_kill")
+        assert not client.calls_for("get_operation_status")
+
+    def test_immediate_shutdown_does_not_open_sse_if_reader_starts_after_eof(self, client):
+        thread_ready, allow_reader = threading.Event(), threading.Event()
+
+        class DelayedOperation(Operation):
+            def pump(self):
+                thread_ready.set()
+                assert allow_reader.wait(5)
+                super().pump()
+
+        client.mock("cancel_operation", None)
+        client.mock("follow_operation_events", [make_event(1, "completion", ...)])
+        operation = DelayedOperation(client, "op-1", shutdown_mode="immediate")
+
+        try:
+            with operation:
+                assert thread_ready.wait(2)
+                operation.cancel()
+            assert list(operation.events(timeout=1)) == []
+        finally:
+            allow_reader.set()
+            if operation.consumer_thread is not None:
+                operation.consumer_thread.join(2)
+                assert not operation.consumer_thread.is_alive()
+
+        assert not client.calls_for("follow_operation_events")
+        assert len(client.calls_for("cancel_operation")) == 1
+
+    def test_immediate_shutdown_does_not_cache_active_status_for_wait(self, client, monkeypatch):
+        reading, vm_finished = threading.Event(), threading.Event()
+        seen_statuses = []
+
+        def follow_events(_operation_id):
+            reading.set()
+            assert vm_finished.wait(5)
+            yield live_event("completion")
+
+        def get_status(_operation_id, **_kwargs):
+            status = OperationStatus.CANCELLED if vm_finished.is_set() else OperationStatus.EXECUTING
+            seen_statuses.append(status)
+            return operation_response(status=status)
+
+        client.mock("cancel_operation", None)
+        monkeypatch.setattr(client, "follow_operation_events", follow_events)
+        monkeypatch.setattr(client, "get_operation_status", get_status)
+        operation = Operation(client, "op-1", shutdown_mode="immediate")
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending_result = executor.submit(operation.wait, timeout=2)
+            try:
+                assert reading.wait(1)
+                operation.shutdown()
+                assert operation.consumer_thread is not None
+                assert operation.consumer_thread.is_alive()
+                with pytest.raises(FailedOperationError):
+                    pending_result.result(timeout=1)
+                assert seen_statuses == [OperationStatus.EXECUTING]
+            finally:
+                vm_finished.set()
+                if operation.consumer_thread is not None:
+                    operation.consumer_thread.join(2)
+
+        with pytest.raises(InterruptedError):
+            operation.wait(timeout=1)
+        assert seen_statuses == [OperationStatus.EXECUTING, OperationStatus.CANCELLED]
+        assert len(client.calls_for("cancel_operation")) == 1
+
+    def test_immediate_shutdown_ignores_events_after_subscription_ends(self, client, monkeypatch):
+        stalled, release = threading.Event(), threading.Event()
+        observed_events = []
+
+        def follow_events(_operation_id):
+            yield make_event(1, "spawn", 1)
+            stalled.set()
+            assert release.wait(5)
+            yield make_stream_event(2, "stdout", 1, "last line")
+
+        def observe(event, _error):
+            if event is not None:
+                observed_events.append(event)
+
+        client.mock("cancel_operation", None)
+        monkeypatch.setattr(client, "follow_operation_events", follow_events)
+        operation = Operation(client, "op-1", shutdown_mode="immediate")
+        operation.add_observer(observe)
+        events = operation.events(timeout=2)
+
+        try:
+            with operation:
+                first = next(events)
+                assert stalled.wait(2)
+                operation.cancel()
+            assert list(events) == []
+            assert operation.consumer_thread is not None
+            assert operation.consumer_thread.is_alive()
+        finally:
+            release.set()
+            if operation.consumer_thread is not None:
+                operation.consumer_thread.join(2)
+                assert not operation.consumer_thread.is_alive()
+
+        assert list(operation.events(since=first.id, timeout=1)) == []
+        assert observed_events == [first]
+        assert len(client.calls_for("cancel_operation")) == 1
+
+    def test_immediate_shutdown_does_not_report_late_stream_error_after_eof(self, client, monkeypatch):
+        stalled, release = threading.Event(), threading.Event()
+        stream_error = APIConnectionError("SSE connection reset")
+
+        def follow_events(_operation_id):
+            yield make_event(1, "spawn", 1)
+            stalled.set()
+            assert release.wait(5)
+            raise stream_error
+
+        client.mock("cancel_operation", None)
+        monkeypatch.setattr(client, "follow_operation_events", follow_events)
+        operation = Operation(client, "op-1", shutdown_mode="immediate")
+        events = operation.events(timeout=2)
+
+        try:
+            with operation:
+                first = next(events)
+                assert stalled.wait(2)
+                operation.cancel()
+            assert list(events) == []
+        finally:
+            release.set()
+            if operation.consumer_thread is not None:
+                operation.consumer_thread.join(2)
+                assert not operation.consumer_thread.is_alive()
+
+        assert list(operation.events(since=first.id, timeout=1)) == []
+
+    def test_immediate_context_exit_reports_observer_error_without_waiting_for_sse(self, client, monkeypatch):
+        cleanup_started, allow_cleanup = threading.Event(), threading.Event()
+        observer_error = OSError("log sink unavailable")
+
+        def follow_events(_operation_id):
+            try:
+                yield make_stream_event(1, "stdout", 1, "rollout output")
+            finally:
+                cleanup_started.set()
+                assert allow_cleanup.wait(5)
+
+        def observe(event, _error):
+            if event is not None:
+                raise observer_error
+
+        client.mock("cancel_operation", None)
+        monkeypatch.setattr(client, "follow_operation_events", follow_events)
+        operation = Operation(client, "op-1", shutdown_mode="immediate")
+        operation.add_observer(observe)
+
+        def exit_context():
+            with operation:
+                assert cleanup_started.wait(2)
+
+        try:
+            with pytest.raises(OSError, match="log sink unavailable") as raised:
+                exit_context()
+            assert raised.value is observer_error
+            assert operation.consumer_thread is not None
+            assert operation.consumer_thread.is_alive()
+        finally:
+            allow_cleanup.set()
+            if operation.consumer_thread is not None:
+                operation.consumer_thread.join(2)
+
+        assert len(client.calls_for("cancel_operation")) == 1
+
+    def test_immediate_context_exit_closes_subscription_after_failed_delete(self, client, monkeypatch):
+        stalled, release = threading.Event(), threading.Event()
+        body_error = OSError("journal write failed")
+
+        def follow_events(_operation_id):
+            yield live_event("spawn")
+            stalled.set()
+            assert release.wait(5)
+
+        client.mock("cancel_operation", error=ServerError(503, "unavailable"))
+        monkeypatch.setattr(client, "follow_operation_events", follow_events)
+        operation = Operation(client, "op-1", shutdown_mode="immediate")
+        events = operation.events(timeout=2)
+
+        def exit_context():
+            with operation:
+                assert next(events).type == "spawn"
+                assert stalled.wait(2)
+                raise body_error
+
+        try:
+            with pytest.raises(OSError, match="journal write failed") as raised:
+                exit_context()
+            assert raised.value is body_error
+            with pytest.raises(StopIteration):
+                next(events)
+            assert operation.consumer_thread is not None
+            assert operation.consumer_thread.is_alive()
+        finally:
+            release.set()
+            if operation.consumer_thread is not None:
+                operation.consumer_thread.join(2)
+
+        assert len(client.calls_for("cancel_operation")) == 1
+
+    def test_immediate_context_exit_accepts_conflict_with_terminal_status(self, client):
+        mock_completion(client, operation_response())
+        client.mock("get_operation_status", error=ServerError(503, "status unavailable"))
+        client.mock("cancel_operation", error=ConflictError(409, "already finished"))
+
+        with Operation(client, "op-1", shutdown_mode="immediate") as operation:
+            assert exit_code_of(operation.wait(timeout=1)) == 0
+
+        assert len(client.calls_for("cancel_operation")) == 1
+        assert len(client.calls_for("get_operation_status")) == 1
+
+    def test_immediate_context_exit_does_not_repeat_confirmed_conflict(self, client, monkeypatch):
+        status_started, release_status = threading.Event(), threading.Event()
+        running = operation_response(status=OperationStatus.EXECUTING)
+        finished = operation_response()
+
+        def get_status(_operation_id, *, inflight=False):
+            if inflight:
+                status_started.set()
+                assert release_status.wait(2)
+                return running
+            return finished
+
+        mock_completion(client, finished)
+        client.mock("cancel_operation", error=ConflictError(409, "already finished"))
+        monkeypatch.setattr(client, "get_operation_status", get_status)
+        operation = Operation(client, "op-1", shutdown_mode="immediate")
+
+        with ThreadPoolExecutor(max_workers=1) as executor, operation:
+            status_future = executor.submit(operation.status, inflight=True)
+            try:
+                assert status_started.wait(1)
+                operation.shutdown()
+                assert operation.response is finished
+            finally:
+                release_status.set()
+            assert status_future.result(timeout=1) is running
+            assert operation.response is running
+
+        assert len(client.calls_for("cancel_operation")) == 1
+
+    @pytest.mark.parametrize("status_unavailable", [False, True])
+    def test_immediate_shutdown_keeps_unconfirmed_conflict_after_sse_eof(self, client, status_unavailable):
+        conflict = ConflictError(409, "cannot cancel")
+        client.mock("cancel_operation", error=conflict)
+        client.mock("follow_operation_events", [])
+        if status_unavailable:
+            client.mock("get_operation_status", error=OSError("status unavailable"))
+        else:
+            client.mock("get_operation_status", operation_response(status=OperationStatus.EXECUTING))
+        operation = Operation(client, "op-1", shutdown_mode="immediate")
+        assert list(operation.events(timeout=1)) == []
+
+        with pytest.raises(ConflictError) as raised:
+            operation.shutdown()
+
+        assert raised.value is conflict
+        assert len(client.calls_for("get_operation_status")) == 1
+
+    def test_shutdown_signals_then_cancels_if_deadline_passes(self, client, monkeypatch):
         released = threading.Event()
 
         class WaitingOperation(Operation):

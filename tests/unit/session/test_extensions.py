@@ -9,7 +9,7 @@ from contree_client.testing import ContreeAsyncClient, ContreeClient
 
 from contree_sdk import ContreeAsyncSession, ContreeSession, OperationContext, RunRequest
 from contree_sdk.files import AsyncFileTransfer, SyncFileTransfer
-from contree_sdk.session import AsyncOperation, AsyncOperationContract, OperationContract
+from contree_sdk.session import AsyncOperation, AsyncOperationContract, Operation, OperationContract, ShutdownMode
 from contree_sdk.store import AsyncMemoryStore, SyncMemoryStore
 from tests.unit.session.factories import mock_completion, operation_response, spawn_response
 
@@ -40,23 +40,67 @@ def test_request_snapshots_args_and_env():
 
 
 class AsyncPolicySession(ContreeAsyncSession):
+    async def spawn_request(self, request: RunRequest) -> AsyncOperationContract:
+        return await super().spawn_request(request)
+
     async def prepare_request(self, request: RunRequest) -> RunRequest:
         return replace(await super().prepare_request(request), disposable=False, cwd="/work")
 
     def create_operation(self, response: InstanceSpawnResponse, context: OperationContext) -> AsyncOperationContract:
         assert isinstance(response.uuid, str)
-        return CustomAsyncOperation(self.client, response.uuid, context=context)
+        return CustomAsyncOperation(
+            self.client, response.uuid, shutdown_mode=context.request.shutdown_mode, context=context
+        )
 
 
 class CustomAsyncOperation(AsyncOperation):
     pass
 
 
+@pytest.mark.parametrize("disposable", [False, True])
+@pytest.mark.parametrize("mode", ["graceful", "immediate"])
+def test_spawn_forwards_shutdown_mode(disposable, mode):
+    client = sync_client()
+    session = ContreeSession(client, image="base")
+
+    operation = session.spawn("echo", disposable=disposable, shutdown_mode=mode)
+
+    assert operation.shutdown_mode == mode
+    assert client.calls_for("spawn_instance")[0].kwargs["disposable"] is disposable
+    assert Operation(client, "op-1").shutdown_mode == "graceful"
+    assert Operation(client, "op-1", shutdown_mode="immediate").shutdown_mode == "immediate"
+
+
+@pytest.mark.parametrize("disposable", [False, True])
+@pytest.mark.parametrize("mode", ["graceful", "immediate"])
+async def test_async_spawn_forwards_shutdown_mode(disposable, mode):
+    client = async_client()
+    session = ContreeAsyncSession(client, image="base")
+
+    operation = await session.spawn("echo", disposable=disposable, shutdown_mode=mode)
+
+    assert operation.shutdown_mode == mode
+    assert client.calls_for("spawn_instance")[0].kwargs["disposable"] is disposable
+    assert AsyncOperation(client, "op-1").shutdown_mode == "graceful"
+    assert AsyncOperation(client, "op-1", shutdown_mode="immediate").shutdown_mode == "immediate"
+
+
+def test_spawn_rejects_unknown_shutdown_mode_before_submitting():
+    client = sync_client()
+    session = ContreeSession(client, image="base")
+
+    with pytest.raises(ValueError, match="unknown operation shutdown mode"):
+        session.spawn("echo", shutdown_mode=cast("ShutdownMode", "unknown"))
+
+    assert client.calls_for("spawn_instance") == []
+
+
 async def test_async_policy_changes_effective_history_semantics():
     client = async_client()
     session = AsyncPolicySession(client, image="base")
-    operation = await session.spawn("echo")
+    operation = await session.spawn("echo", shutdown_mode="immediate")
     assert isinstance(operation, CustomAsyncOperation)
+    assert operation.shutdown_mode == "immediate"
     result = await session.execute(RunRequest(command="echo"))
     assert isinstance(result, InstanceResult)
     entries, _ = await session.history()

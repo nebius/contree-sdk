@@ -1,4 +1,4 @@
-from contree_sdk.execution import OperationContext, RunRequest
+from contree_sdk.execution import OperationContext, RunRequest, ShutdownMode
 from contree_sdk.session.asyncio import ContreeAsyncSession, PendingRun
 from contree_sdk.session.base import instance_result
 from contree_sdk.session.commit_policy import AbstractCommitPolicy, ApiSuccessCommitPolicy, ZeroExitCommitPolicy
@@ -49,6 +49,7 @@ __all__ = [
     "OperationRecord",
     "PendingRun",
     "RunRequest",
+    "ShutdownMode",
     "SnapshotEvent",
     "StdinResult",
     "SubprocessContract",
