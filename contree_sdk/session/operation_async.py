@@ -13,11 +13,12 @@ from collections.abc import AsyncIterable, AsyncIterator, Iterable, Mapping
 from contextlib import suppress
 from typing import IO
 
-from contree_client.exceptions import ConflictError, TooEarlyError
+from contree_client.exceptions import ConflictError, TooEarlyError, UnprocessableEntityError
 from contree_client.models import FileSpec, InstanceResult, OperationEvent, OperationResponse
 from contree_client.types import ContreeAsyncClient
 
 from contree_sdk.compat import Self
+from contree_sdk.exceptions import SubprocessCreateRejectedError
 from contree_sdk.execution import OperationContext
 from contree_sdk.session.base import encode_stdin_chunk, instance_result, stream_repr_for_stdin, write_stream_chunk
 from contree_sdk.session.contracts import AsyncOperationContract, AsyncOperationObserver, AsyncSubprocessContract
@@ -401,6 +402,8 @@ class AsyncOperation(AsyncOperationContract):
         subprocess_args = list(args) if args else ...
         deadline = time.monotonic() + SUBPROCESS_READY_TIMEOUT
         while True:
+            retry = self.client.retry
+            unsafe_retry_possible = retry is not None and retry.retry_unsafe and retry.max_attempts != 1
             try:
                 spid = await self.client.operation_subprocess_create(
                     self.uuid,
@@ -415,7 +418,14 @@ class AsyncOperation(AsyncOperationContract):
                     truncate_output_at=truncate_output_at if truncate_output_at is not None else ...,
                 )
                 break
-            except (TooEarlyError, ConflictError) as error:
+            except (UnprocessableEntityError, TooEarlyError, ConflictError) as error:
+                # The client exposes only the final error after retries. An earlier POST may have started a process.
+                if unsafe_retry_possible:
+                    raise
+                if isinstance(error, UnprocessableEntityError):
+                    raise SubprocessCreateRejectedError(
+                        error.status, error.error, traceback=error.traceback, retry_after=error.retry_after
+                    ) from error
                 if isinstance(error, ConflictError) and "PENDING" not in str(error.error):
                     raise
                 remaining = deadline - time.monotonic()
