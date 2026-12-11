@@ -23,6 +23,7 @@ from contree_sdk.session.base import encode_stdin_chunk, instance_result, stream
 from contree_sdk.session.cleanup import await_cleanup
 from contree_sdk.session.contracts import AsyncOperationContract, AsyncOperationObserver, AsyncSubprocessContract
 from contree_sdk.session.live_files import validate_live_files
+from contree_sdk.session.operation_lifecycle import HandlePhase, OperationLifecycle
 from contree_sdk.session.stdin import DEFAULT_STDIN_CHUNK_SIZE, NoPrimaryProcessStdinError, StdinResult, stdin_chunks
 from contree_sdk.session.subprocess_result import SubprocessResult
 
@@ -61,8 +62,7 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
         # flushing on registration (see claim_queue()) closes that race
         self.pending_events: dict[int, asyncio.Queue[OperationEvent]] = {}
         self.size_cap: OperationEvent | None = None
-        self._closed = False
-        self._kill_attempt: asyncio.Task[None] | None = None
+        self._lifecycle = OperationLifecycle[asyncio.Task[None]]()
         self.stream_error: Exception | None = None
         self.observers: list[AsyncOperationObserver] = []
         self.terminal_event = asyncio.Event()
@@ -73,15 +73,11 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
         self.keep_alive = False
         self.exited: set[int] = set()
         self.completion_received = False
-        # VM evidence can advance while the reader is still delivering events.
-        self._terminal_observed = False
         self.entered = False
         self.changed = asyncio.Condition()
         self._querying_result = False
         self.final_response: OperationResponse | None = None
-        self.cancel_requested = False
         self.cancel_lock = asyncio.Lock()
-        self._cancel_attempt: asyncio.Task[None] | None = None
 
     @property
     def response(self) -> OperationResponse | None:
@@ -91,18 +87,23 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
     def response(self, response: OperationResponse | None) -> None:
         self._response = response
         if response is not None and response.status in TERMINAL_STATUSES:
-            self._terminal_observed = True
+            self._lifecycle.observe_terminal()
 
     @property
     def terminal(self) -> bool:
         return self.terminal_event.is_set()
 
     @property
-    def _vm_may_be_running(self) -> bool:
-        return not (self.cancel_requested or self._terminal_observed)
+    def cancel_requested(self) -> bool:
+        return self._lifecycle.cancel_acknowledged
+
+    @cancel_requested.setter
+    def cancel_requested(self, acknowledged: bool) -> None:
+        if acknowledged:
+            self._lifecycle.observe_cancel_acknowledgement()
 
     def add_observer(self, observer: AsyncOperationObserver) -> None:
-        if self.consumer_task is not None or self._closed:
+        if self.consumer_task is not None or self._lifecycle.closed:
             raise RuntimeError("register observers before starting the event reader")
         self.observers.append(observer)
 
@@ -117,7 +118,7 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
 
     async def _start_reader(self) -> None:
         async with self.changed:
-            if self.consumer_task is None and not self._closed:
+            if self.consumer_task is None and not self._lifecycle.closed:
                 self.consumer_task = asyncio.create_task(self.pump())
 
     async def events(
@@ -140,22 +141,19 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
         cursor = 0
         while True:
             async with self.changed:
-                remaining = None if deadline is None else deadline - time.monotonic()
-                if not self._closed and remaining is not None and remaining <= 0:
-                    raise TimeoutError(f"operation {self.uuid} events did not complete in time")
-                if cursor == len(self.history) and not self.terminal_event.is_set():
-                    await asyncio.wait_for(
-                        self.changed.wait_for(
-                            lambda cursor=cursor: cursor < len(self.history) or self.terminal_event.is_set()
-                        ),
-                        timeout=remaining,
-                    )
-                if self._closed:
+                if self._lifecycle.closed:
                     raise RuntimeError(HANDLE_CLOSED)
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    raise TimeoutError(f"operation {self.uuid} events did not complete in time")
                 if cursor == len(self.history):
-                    if self.stream_error is not None:
-                        raise self.stream_error
-                    return
+                    if self.terminal:
+                        if self.stream_error is not None:
+                            raise self.stream_error
+                        return
+                    with suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(self.changed.wait(), timeout=remaining)
+                    continue
                 event = self.history[cursor]
                 cursor += 1
             if (since is None or event.id > since) and (spid is None or event.spid == spid):
@@ -212,7 +210,7 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
         except NoPrimaryProcessStdinError as error:
             raise ValueError(str(error)) from error
         except BaseException:
-            if not self._closed:
+            if not self._lifecycle.closed:
                 with suppress(Exception):
                     await asyncio.shield(self.cancel() if spid == 1 else self.signal("SIGKILL", spid=spid))
             raise
@@ -273,35 +271,41 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
 
     async def cancel(self) -> None:
         async with self.cancel_lock:
-            # Recheck VM evidence after waiting behind an ordinary cancel call.
-            lifecycle_cancel = self._cancel_attempt is not None
-            if self.cancel_requested or self._closed or (lifecycle_cancel and self._terminal_observed):
+            if not self._lifecycle.may_send_cancel():
                 return
             try:
                 await self.client.cancel_operation(self.uuid)
             except ConflictError:
-                self.cancel_requested = True
+                self._lifecycle.observe_cancel_conflict()
                 raise
-            self.cancel_requested = True
+            self._lifecycle.observe_cancel_acknowledgement()
 
-    def _begin_cancel(self) -> asyncio.Task[None] | None:
-        if self._cancel_attempt is None and self._vm_may_be_running:
-            self._cancel_attempt = asyncio.create_task(self._request_cancel())
-        return self._cancel_attempt
+    def _cancel_task(self) -> asyncio.Task[None]:
+        return asyncio.create_task(self._request_cancel())
 
     async def _request_cancel(self) -> None:
-        # The caller holds the condition until the task has been published.
+        # With an eager task factory the condition also protects publication.
+        conflict: ConflictError | None = None
         try:
             async with self.changed:
-                pass
-            if self._vm_may_be_running:
+                request = self._lifecycle.may_cancel_vm
+            if request:
                 await self.cancel()
-                self.cancel_requested = True
-        except ConflictError:
-            self.cancel_requested = True
-            raise
+                self._lifecycle.observe_cancel_acknowledgement()
+        except ConflictError as error:
+            self._lifecycle.observe_cancel_conflict()
+            conflict = error
         finally:
-            self._cancel_attempt = None
+            async with self.changed:
+                closed = self._lifecycle.finish()
+                if closed:
+                    self.stream_error = RuntimeError(HANDLE_CLOSED)
+                    self._finish_reader()
+                    if self.consumer_task is not None and not self.reader_stop_requested:
+                        self.reader_stop_requested = True
+                        self.consumer_task.cancel()
+        if conflict is not None and not closed:
+            raise conflict
 
     async def wait(self, *, timeout: float | None = None) -> InstanceResult:
         try:
@@ -309,14 +313,14 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
             await asyncio.wait_for(self.terminal_event.wait(), timeout=self.timeout if timeout is None else timeout)
             return await self._completed_result()
         except BaseException:
-            if not self._closed:
+            if not self._lifecycle.closed:
                 with suppress(Exception):
                     await asyncio.shield(self.cancel())
             raise
 
     async def _completed_result(self) -> InstanceResult:
         async with self.changed:
-            await self.changed.wait_for(lambda: not self._querying_result or self._closed)
+            await self.changed.wait_for(lambda: not self._querying_result or self._lifecycle.closed)
             if self.stream_error is not None:
                 raise self.stream_error
             if self.final_response is not None:
@@ -325,9 +329,10 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
         try:
             response = await self.status()
             async with self.changed:
-                if self._closed:
+                if self._lifecycle.closed:
                     raise RuntimeError(HANDLE_CLOSED)
-                self._terminal_observed |= response.status in TERMINAL_STATUSES
+                if response.status in TERMINAL_STATUSES:
+                    self._lifecycle.observe_terminal()
                 self.final_response = response
             return instance_result(response)
         finally:
@@ -366,18 +371,18 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
         # pending_events if run() hasn't registered one yet (see __init__)
         source: AsyncIterator[OperationEvent] | None = None
         try:  # noqa: PLW0717 - one event stream must have one error and cleanup boundary
-            if self._closed:
+            if self._lifecycle.closed:
                 return
             source = self.open_event_stream()
             async for event in source:
-                if self._closed:
+                if self._lifecycle.closed:
                     break
                 if event.type == "completion":
-                    self._terminal_observed = True
+                    self._lifecycle.observe_terminal()
                 for observer in self.observers:
                     await observer(event, None)
                 async with self.changed:
-                    if self._closed:
+                    if self._lifecycle.closed:
                         break
                     self._remember_event(event)
                     self.changed.notify_all()
@@ -388,7 +393,7 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
             self._record_reader_cancellation()
             raise
         except Exception as error:
-            if not self._closed:
+            if not self._lifecycle.closed:
                 self.stream_error = error
         finally:
             await self._finalize_reader(source)
@@ -437,7 +442,7 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
 
     async def route_event(self, event: OperationEvent) -> None:
         async with self.changed:
-            if self._closed:
+            if self._lifecycle.closed:
                 return
             if event.type == "size_cap":
                 self.size_cap = event
@@ -509,7 +514,7 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
         subprocess_args = list(args) if args else ...
         deadline = time.monotonic() + SUBPROCESS_READY_TIMEOUT
         while True:
-            if self._closed:
+            if self._lifecycle.closed:
                 raise RuntimeError(HANDLE_CLOSED)
             try:
                 spid = await self.client.operation_subprocess_create(
@@ -548,64 +553,44 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
     async def kill(self) -> None:
         """Wait for the cancellation request to settle and close this handle."""
         async with self.changed:
-            if self._closed:
-                return
-            if self._kill_attempt is None:
-                cancellation = self._begin_cancel()
-                self._kill_attempt = asyncio.create_task(self._finish_kill(cancellation))
-            attempt = self._kill_attempt
-        await await_cleanup(attempt)
-
-    async def _finish_kill(self, cancellation: asyncio.Task[None] | None) -> None:
-        try:
-            if cancellation is not None:
-                with suppress(ConflictError):
-                    await cancellation
-        finally:
-            async with self.changed:
-                self._closed = True
-                self.stream_error = RuntimeError(HANDLE_CLOSED)
-                self._finish_reader()
-                if self.consumer_task is not None and not self.reader_stop_requested:
-                    self.reader_stop_requested = True
-                    self.consumer_task.cancel()
+            attempt, _ = self._lifecycle.begin_kill(self._cancel_task)
+        if attempt is not None:
+            await await_cleanup(attempt)
 
     async def shutdown(self) -> None:
-        if self._closed:
-            return
+        async with self.changed:
+            if self._lifecycle.closed:
+                return
+            pending, _ = self._lifecycle.begin_shutdown(self._cancel_task, fallback=False)
         try:
-            if self._kill_attempt is None:
+            if pending is None:
                 await self._shutdown_remote()
+            else:
+                await await_cleanup(pending)
         finally:
-            if self._kill_attempt is not None:
-                await await_cleanup(self._kill_attempt)
-            elif self.consumer_task is not None:
+            if self._lifecycle.phase is HandlePhase.OPEN and self.consumer_task is not None:
                 await self._join_reader(self.consumer_task)
-        if self._kill_attempt is None and self.stream_error is not None:
+        if self._lifecycle.phase is HandlePhase.OPEN and self.stream_error is not None:
             raise self.stream_error
 
     async def _shutdown_remote(self) -> None:
         try:
             if (
-                self.stream_error is None
-                and self._vm_may_be_running
-                and not self.terminal
+                self._lifecycle.may_signal
                 and self.consumer_task is not None
+                and self.stream_error is None
+                and not self.terminal
             ):
                 await self.signal(DEFAULT_SHUTDOWN_SIGNAL)
                 with suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self.terminal_event.wait(), timeout=self.shutdown_timeout)
         finally:
             async with self.changed:
-                attempt = None
-                if self._kill_attempt is None and (self.stream_error is not None or not self.terminal):
-                    attempt = self._begin_cancel()
+                attempt, _ = self._lifecycle.begin_shutdown(
+                    self._cancel_task, fallback=self.stream_error is not None or not self.terminal
+                )
             if attempt is not None:
-                try:
-                    await await_cleanup(attempt)
-                except ConflictError:
-                    if self._kill_attempt is None:
-                        raise
+                await await_cleanup(attempt)
 
     async def _join_reader(self, reader: asyncio.Task[None]) -> None:
         try:
