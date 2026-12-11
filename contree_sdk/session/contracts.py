@@ -125,6 +125,10 @@ class OperationContract(ABC):
         truncate_output_at: int | None = None,
     ) -> SubprocessContract: ...
 
+    def kill(self) -> None:
+        """Request VM cancellation and release this handle after the reply."""
+        raise NotImplementedError("this operation does not support kill")
+
     @abstractmethod
     def shutdown(self) -> None: ...
 
@@ -199,6 +203,10 @@ class AsyncOperationContract(ABC):
         stdin_open: bool = False,
         truncate_output_at: int | None = None,
     ) -> AsyncSubprocessContract: ...
+
+    async def kill(self) -> None:
+        """Request VM cancellation and release this handle after the reply."""
+        raise NotImplementedError("this operation does not support kill")
 
     @abstractmethod
     async def shutdown(self) -> None: ...

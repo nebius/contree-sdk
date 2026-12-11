@@ -459,9 +459,38 @@ that subscriber; call `cancel()` to stop the remote operation. The client
 resumes that subscription after a connection loss; input is not replayed.
 
 `signal()` sends a signal without waiting. `cancel()` requests operation
-cancellation. `wait()` returns the typed `InstanceResult`, including nonzero
-process exit codes. A cancelled operation raises `InterruptedError`; an operation
-failure raises `FailedOperationError`.
+cancellation and leaves the handle open for observation. `wait()` returns the typed
+`InstanceResult`, including nonzero process exit codes. A cancelled operation raises
+`InterruptedError`, and an operation failure raises `FailedOperationError`.
+
+Call `operation.kill()` in sync code or `await operation.kill()` in async code to
+request cancellation and close the handle. It waits for the client's cancellation
+request, including any retries, and accepts HTTP 202 or 409. It skips the request
+when cancellation has been acknowledged or the operation is known to be complete.
+It does not send a guest signal, poll status, or wait for the VM to stop.
+
+The handle closes even when the request fails. SDK waits for completion, events,
+and stdin readiness end with a closed-handle error. The async reader receives
+cancellation. A blocked sync transport read or caller-owned input can continue
+after closure. Results already returned remain usable.
+
+Concurrent calls that join the same pending kill receive its outcome. Further
+`kill()` calls and exit from the operation handle's own context return immediately
+after closure. Use `session.spawn()` when you need explicit control over the
+operation. The `session.run()` context manages the result and can still query status
+on exit.
+
+If the caller cancels an async kill, the SDK completes the request and closes the
+handle before propagating the caller's cancellation. Exiting the operation handle's
+context without an explicit kill uses graceful shutdown. It preserves buffered
+events. Sync shutdown waits for the reader up to the handle's `shutdown_timeout`.
+A blocked transport read can outlive that wait. A terminal status or completion
+event suppresses any remaining guest signal or cancellation request. If the VM's
+state is still unconfirmed after the grace period, shutdown requests cancellation.
+
+Custom implementations of `OperationContract` and `AsyncOperationContract` can
+override `kill()` to support explicit closure. The default method raises
+`NotImplementedError`.
 
 ## Reattach to an operation by UUID
 
