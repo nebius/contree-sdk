@@ -133,12 +133,13 @@ class Operation(OperationContract):
         self.response = self.client.get_operation_status(self.uuid, inflight=inflight)
         return self.response
 
-    def apply_files(self, files: Mapping[str, FileSpec]) -> None:
-        """Apply already-uploaded files to this running VM."""
+    def apply_files(self, files: Mapping[str, FileSpec], *, unpack: bool = False, merge: bool = False) -> None:
+        """Place uploaded files or unpack archives, optionally merging into existing directories."""
         # Until CONTREE-236 aligns placement, apply prepared regular files one at a time.
         # Live placement cannot honor FileSpec ownership or mode overrides.
-        for path, file_uuid in validate_live_files(files).items():
-            self.client.apply_instance_file(self.uuid, file_uuid, path, replace=True)
+        options = {"unpack": True, "merge": merge} if unpack else {}
+        for path, file_uuid in validate_live_files(files, unpack=unpack, merge=merge).items():
+            self.client.apply_instance_file(self.uuid, file_uuid, path, replace=True, **options)
 
     def send_stdin(self, data: str | bytes, *, spid: int = 1, close: bool = True) -> None:
         value, encoding = encode_stdin_chunk(data)

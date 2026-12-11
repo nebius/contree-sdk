@@ -193,9 +193,15 @@ async def test_vm_persists_across_exec_and_file_transfers(backend, tmp_path, mon
     assert len(client.calls_for("apply_instance_file")) == 2
     assert {call.args[2] for call in client.calls_for("apply_instance_file")} == {
         "/app/source.txt",
-        "/work/nested/data.bin",
+        "/work",
     }
-    assert uploaded == [b"\x00\xffhello", b"\x00\xffpayload"]
+    assert uploaded[0] == b"\x00\xffhello"
+    with tarfile.open(fileobj=io.BytesIO(uploaded[1])) as archive:
+        assert archive.getnames() == ["nested", "nested/data.bin"]
+        content = archive.extractfile("nested/data.bin")
+        assert content is not None
+        assert content.read() == b"\x00\xffpayload"
+    assert client.calls_for("apply_instance_file")[1].kwargs == {"unpack": True, "replace": True, "merge": True}
     assert (await env.exec("after transfers")).return_code == 0
     assert len(client.calls_for("spawn_instance")) == 1
     await env.stop(delete=True)
@@ -233,8 +239,15 @@ async def test_start_uploads_task_environment_into_workdir(backend, monkeypatch)
 
     monkeypatch.setattr(client, "ensure_file", ensure_file)
     await env.start(force_build=False)
-    assert uploaded == [b'{"answer": 42}']
-    assert any(call.args[2] == "/workspace/settings.json" for call in client.calls_for("apply_instance_file"))
+    assert len(uploaded) == 1
+    with tarfile.open(fileobj=io.BytesIO(uploaded[0])) as archive:
+        assert archive.getnames() == ["settings.json"]
+        content = archive.extractfile("settings.json")
+        assert content is not None
+        assert content.read() == b'{"answer": 42}'
+    application = client.calls_for("apply_instance_file")[0]
+    assert application.args[2] == "/workspace"
+    assert application.kwargs == {"unpack": True, "replace": True, "merge": True}
     assert (await env.exec("true")).return_code == 0
     await env.stop()
 

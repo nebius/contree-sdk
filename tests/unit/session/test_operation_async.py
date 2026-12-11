@@ -79,20 +79,34 @@ async def test_run_retries_only_pre_admission_for_standalone_operation(monkeypat
 
 
 class TestSimpleMode:
-    async def test_apply_files_applies_prepared_references(self, client: ContreeAsyncClient):
+    @pytest.mark.parametrize("options", [{}, {"unpack": True, "merge": False}, {"unpack": True, "merge": True}])
+    async def test_apply_files_applies_prepared_references(self, client: ContreeAsyncClient, options):
         client.mock("apply_instance_file", None)
         context = OperationContext(RunRequest(command="sleep"), "session", "image", "root", "main")
         operation = AsyncOperation(client, "op-1", context=context)
 
-        await operation.apply_files({"/work/input": FileSpec(uuid="file-1")})
+        await operation.apply_files({"/work/input": FileSpec(uuid="file-1")}, **options)
 
         call = client.calls_for("apply_instance_file")[0]
         assert call.args == ("op-1", "file-1", "/work/input")
-        assert call.kwargs == {"replace": True}
+        assert call.kwargs == {"replace": True, **options}
         assert operation.files == ()
         assert operation.context is not None
         assert operation.context is context
         assert operation.context.files == ()
+
+    @pytest.mark.parametrize(
+        ("path", "options", "error"),
+        [
+            ("/work", {"merge": True}, "merge requires unpack"),
+            ("/", {"unpack": True}, "below the guest root"),
+        ],
+    )
+    async def test_apply_files_rejects_invalid_archive_request(self, client: ContreeAsyncClient, path, options, error):
+        operation = AsyncOperation(client, "op-1")
+        with pytest.raises(ValueError, match=error):
+            await operation.apply_files({"/ok": FileSpec(uuid="tar-1"), path: FileSpec(uuid="tar-2")}, **options)
+        assert not client.calls_for("apply_instance_file")
 
     async def test_apply_files_validates_all_references_before_applying(self, client: ContreeAsyncClient):
         operation = AsyncOperation(client, "op-1")

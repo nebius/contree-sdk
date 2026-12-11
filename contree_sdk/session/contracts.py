@@ -62,7 +62,7 @@ class OperationContract(ABC):
     response: OperationResponse | None
 
     @abstractmethod
-    def apply_files(self, files: Mapping[str, FileSpec]) -> None: ...
+    def apply_files(self, files: Mapping[str, FileSpec], *, unpack: bool = False, merge: bool = False) -> None: ...
 
     def add_observer(self, observer: OperationObserver) -> None:
         """Register an observer before starting the shared operation reader.
@@ -137,7 +137,9 @@ class AsyncOperationContract(ABC):
     response: OperationResponse | None
 
     @abstractmethod
-    async def apply_files(self, files: Mapping[str, FileSpec]) -> None: ...
+    async def apply_files(
+        self, files: Mapping[str, FileSpec], *, unpack: bool = False, merge: bool = False
+    ) -> None: ...
 
     def add_observer(self, observer: AsyncOperationObserver) -> None:
         """Register an observer before starting the shared operation reader.

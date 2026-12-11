@@ -115,6 +115,13 @@ The call replaces existing files by default. Live upload uses the VM runtime use
 and mode `0644`; non-default `FileSpec` ownership or mode is rejected. Each file
 is applied separately, so a later failure does not undo earlier attachments.
 
+Pass `unpack=True` to extract each uploaded tar at its mapped guest path below
+`/`. By default, extraction replaces the destination directory. Pass
+`merge=True` together with `unpack=True` to keep existing entries absent from
+the archive. Custom operations that support directory uploads accept these
+keyword arguments and return after application. Lazy sessions also support
+`upload_dir(..., "/")` by applying the archive in parts. See {doc}`files`.
+
 ## Choose the right handle
 
 | Call                                           | What you receive                                  |
