@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Coroutine, Iterator
+from collections.abc import AsyncIterator, Awaitable, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 
 from contree_sdk.session.contracts import AsyncOperationContract, OperationContract
@@ -23,14 +23,14 @@ async def _abort_async(operation: AsyncOperationContract) -> None:
         await operation.shutdown()
 
 
-async def await_cleanup(cleanup: Coroutine[object, object, None]) -> None:
+async def await_cleanup(cleanup: Awaitable[None]) -> None:
     """Join cleanup despite repeated caller cancellation, then propagate cancellation.
 
     Raises:
         asyncio.CancelledError: The caller cancelled while cleanup was running.
 
     """
-    task = asyncio.create_task(cleanup)
+    task = asyncio.ensure_future(cleanup)
     cancelled = False
     while not task.done():
         try:

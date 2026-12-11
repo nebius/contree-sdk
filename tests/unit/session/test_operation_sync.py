@@ -178,7 +178,9 @@ class TestSimpleMode:
 class TestShutdown:
     def test_shutdown_is_a_noop_once_terminal(self, client: ContreeClient):
         operation = Operation(client, "op-1")
-        operation.terminal = True
+        completion = make_event(1, "completion", ...)
+        client.mock("follow_operation_events", [completion])
+        assert list(operation.events()) == [completion]
 
         operation.shutdown()
 
@@ -372,7 +374,7 @@ class TestClaimQueue:
 
     def test_claim_queue_closes_handle_immediately_if_already_terminal(self, client: ContreeClient):
         operation = Operation(client, "op-1")
-        operation.terminal = True
+        operation.terminal_event.set()
 
         subprocess_queue = operation.claim_queue(2)
 

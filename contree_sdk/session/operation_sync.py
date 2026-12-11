@@ -6,11 +6,12 @@ import queue
 import threading
 import time
 from collections.abc import Iterable, Iterator, Mapping
+from concurrent.futures import Future
 from contextlib import suppress
 from typing import IO
 
 from contree_client.exceptions import ConflictError, TooEarlyError
-from contree_client.models import FileSpec, InstanceResult, OperationEvent, OperationResponse
+from contree_client.models import TERMINAL_STATUSES, FileSpec, InstanceResult, OperationEvent, OperationResponse
 from contree_client.types import ContreeSyncClient
 
 from contree_sdk.compat import Self
@@ -18,15 +19,17 @@ from contree_sdk.execution import OperationContext
 from contree_sdk.session.base import encode_stdin_chunk, instance_result, stream_repr_for_stdin, write_stream_chunk
 from contree_sdk.session.contracts import OperationContract, OperationObserver, SubprocessContract
 from contree_sdk.session.live_files import validate_live_files
+from contree_sdk.session.operation_lifecycle import HandlePhase, OperationLifecycle
 from contree_sdk.session.stdin import DEFAULT_STDIN_CHUNK_SIZE, NoPrimaryProcessStdinError, StdinResult, stdin_chunks
 from contree_sdk.session.subprocess_result import SubprocessResult
 
 
 DEFAULT_SHUTDOWN_SIGNAL = "SIGTERM"
 SUBPROCESS_READY_TIMEOUT = 30.0
+HANDLE_CLOSED = "operation handle is closed"
 
 
-class Operation(OperationContract):
+class Operation(OperationContract):  # noqa: PLR0904 - the handle exposes the operation contract
     """Handle to a spawned instance operation, identified by its UUID."""
 
     def __init__(
@@ -47,7 +50,7 @@ class Operation(OperationContract):
         # so commit_result() can record them without uploading the same content again)
         self.context = context
         self.files = context.files if context is not None else files
-        self.response: OperationResponse | None = None
+        self._response: OperationResponse | None = None
         self.queues: dict[int, queue.Queue[OperationEvent | None]] = {}
         # events for a spid `run()` hasn't registered a queue for yet - the pump
         # thread can race ahead of run() and observe a spid's events (including its
@@ -55,27 +58,50 @@ class Operation(OperationContract):
         # flushing on registration (see claim_queue()) closes that race
         self.pending_events: dict[int, queue.Queue[OperationEvent]] = {}
         self.size_cap: OperationEvent | None = None
-        self.terminal = False
+        self._lifecycle = OperationLifecycle[Future[None]]()
         self.stream_error: Exception | None = None
         self.observers: list[OperationObserver] = []
         self.consumer_thread: threading.Thread | None = None
-        self.lock = threading.Lock()
         self.history: list[OperationEvent] = []
         self.spawned: set[int] = set()
         self.keep_alive = False
         self.exited: set[int] = set()
         self.completion_received = False
         self.entered = False
-        self.changed = threading.Condition(self.lock)
+        self.changed = threading.Condition()
         self.terminal_event = threading.Event()
-        self.result_lock = threading.Lock()
+        self._querying_result = False
         self.final_response: OperationResponse | None = None
-        self.cancel_requested = False
         self.cancel_lock = threading.Lock()
 
+    @property
+    def response(self) -> OperationResponse | None:
+        return self._response
+
+    @response.setter
+    def response(self, response: OperationResponse | None) -> None:
+        with self.changed:
+            self._response = response
+            if response is not None and response.status in TERMINAL_STATUSES:
+                self._lifecycle.observe_terminal()
+
+    @property
+    def terminal(self) -> bool:
+        return self.terminal_event.is_set()
+
+    @property
+    def cancel_requested(self) -> bool:
+        return self._lifecycle.cancel_acknowledged
+
+    @cancel_requested.setter
+    def cancel_requested(self, acknowledged: bool) -> None:
+        if acknowledged:
+            with self.changed:
+                self._lifecycle.observe_cancel_acknowledgement()
+
     def add_observer(self, observer: OperationObserver) -> None:
-        with self.lock:
-            if self.consumer_thread is not None:
+        with self.changed:
+            if self.consumer_thread is not None or self._lifecycle.closed:
                 raise RuntimeError("register observers before starting the event reader")
             self.observers.append(observer)
 
@@ -89,8 +115,8 @@ class Operation(OperationContract):
         return self.client.follow_operation_events(self.uuid)
 
     def _start_reader(self) -> None:
-        with self.lock:
-            if self.consumer_thread is None:
+        with self.changed:
+            if self.consumer_thread is None and not self._lifecycle.closed:
                 self.consumer_thread = threading.Thread(target=self.pump, daemon=True)
                 self.consumer_thread.start()
 
@@ -106,6 +132,7 @@ class Operation(OperationContract):
 
         Raises:
             TimeoutError: The subscription did not finish before timeout.
+            RuntimeError: The operation handle was closed.
 
         """
         self._start_reader()
@@ -113,25 +140,27 @@ class Operation(OperationContract):
         cursor = 0
         while True:
             with self.changed:
+                if self._lifecycle.closed:
+                    raise RuntimeError(HANDLE_CLOSED)
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if remaining is not None and remaining <= 0:
                     raise TimeoutError(f"operation {self.uuid} events did not complete in time")
-                if not self.changed.wait_for(
-                    lambda cursor=cursor: cursor < len(self.history) or self.terminal_event.is_set(), timeout=remaining
-                ):
-                    raise TimeoutError(f"operation {self.uuid} events did not complete in time")
                 if cursor == len(self.history):
-                    if self.stream_error is not None:
-                        raise self.stream_error
-                    return
+                    if self.terminal:
+                        if self.stream_error is not None:
+                            raise self.stream_error
+                        return
+                    self.changed.wait(timeout=remaining)
+                    continue
                 event = self.history[cursor]
                 cursor += 1
             if (since is None or event.id > since) and (spid is None or event.spid == spid):
                 yield event
 
     def status(self, *, inflight: bool = False) -> OperationResponse:
-        self.response = self.client.get_operation_status(self.uuid, inflight=inflight)
-        return self.response
+        response = self.client.get_operation_status(self.uuid, inflight=inflight)
+        self.response = response
+        return response
 
     def apply_files(self, files: Mapping[str, FileSpec]) -> None:
         """Apply already-uploaded files to this running VM."""
@@ -179,11 +208,12 @@ class Operation(OperationContract):
         except NoPrimaryProcessStdinError as error:
             raise ValueError(str(error)) from error
         except BaseException:
-            with suppress(Exception):
-                if spid == 1:
-                    self.cancel()
-                else:
-                    self.signal("SIGKILL", spid=spid)
+            if not self._lifecycle.closed:
+                with suppress(Exception):
+                    if spid == 1:
+                        self.cancel()
+                    else:
+                        self.signal("SIGKILL", spid=spid)
             raise
 
     def _pipe_stdin(self, chunks: Iterable[str | bytes], spid: int, *, close: bool, chunk_size: int) -> StdinResult:
@@ -222,9 +252,49 @@ class Operation(OperationContract):
 
     def cancel(self) -> None:
         with self.cancel_lock:
-            if not self.cancel_requested:
+            with self.changed:
+                if not self._lifecycle.may_send_cancel():
+                    return
+            try:
                 self.client.cancel_operation(self.uuid)
-                self.cancel_requested = True
+            except ConflictError:
+                with self.changed:
+                    self._lifecycle.observe_cancel_conflict()
+                raise
+            with self.changed:
+                self._lifecycle.observe_cancel_acknowledgement()
+
+    def _join_cancel(self, attempt: Future[None] | None, owner: bool) -> None:
+        if attempt is None:
+            return
+        if owner:
+            self._request_cancel(attempt)
+        attempt.result()
+
+    def _request_cancel(self, attempt: Future[None]) -> None:
+        with self.changed:
+            request = self._lifecycle.may_cancel_vm
+        try:
+            if request:
+                self.cancel()
+        except BaseException as error:
+            failure: BaseException | None = error
+        else:
+            failure = None
+        with self.changed:
+            if isinstance(failure, ConflictError):
+                self._lifecycle.observe_cancel_conflict()
+            elif request and failure is None:
+                self._lifecycle.observe_cancel_acknowledgement()
+            if self._lifecycle.finish():
+                self.stream_error = RuntimeError(HANDLE_CLOSED)
+                self._finish_reader()
+                if isinstance(failure, ConflictError):
+                    failure = None
+            if failure is None:
+                attempt.set_result(None)
+            else:
+                attempt.set_exception(failure)
 
     def wait(self, *, timeout: float | None = None) -> InstanceResult:
         try:
@@ -233,17 +303,32 @@ class Operation(OperationContract):
                 raise TimeoutError(f"operation {self.uuid} did not complete in time")  # noqa: TRY301
             return self._completed_result()
         except BaseException:
-            with suppress(Exception):
-                self.cancel()
+            if not self._lifecycle.closed:
+                with suppress(Exception):
+                    self.cancel()
             raise
 
     def _completed_result(self) -> InstanceResult:
-        if self.stream_error is not None:
-            raise self.stream_error
-        with self.result_lock:
-            if self.final_response is None:
-                self.final_response = self.status()
-            return instance_result(self.final_response)
+        with self.changed:
+            self.changed.wait_for(lambda: not self._querying_result or self._lifecycle.closed)
+            if self.stream_error is not None:
+                raise self.stream_error
+            if self.final_response is not None:
+                return instance_result(self.final_response)
+            self._querying_result = True
+        try:
+            response = self.status()
+            with self.changed:
+                if self._lifecycle.closed:
+                    raise RuntimeError(HANDLE_CLOSED)
+                if response.status in TERMINAL_STATUSES:
+                    self._lifecycle.observe_terminal()
+                self.final_response = response
+            return instance_result(response)
+        finally:
+            with self.changed:
+                self._querying_result = False
+                self.changed.notify_all()
 
     def __enter__(self) -> Self:
         self.entered = True
@@ -276,35 +361,54 @@ class Operation(OperationContract):
         # pending_events if run() hasn't registered one yet (see __init__)
         source: Iterator[OperationEvent] | None = None
         try:  # noqa: PLW0717 - one event stream must have one error and cleanup boundary
+            if self._lifecycle.closed:
+                return
             source = self.open_event_stream()
             for event in source:
+                with self.changed:
+                    if self._lifecycle.closed:
+                        break
+                    if event.type == "completion":
+                        self._lifecycle.observe_terminal()
                 for observer in self.observers:
                     observer(event, None)
                 with self.changed:
+                    if self._lifecycle.closed:
+                        break
                     self._remember_event(event)
                     self.changed.notify_all()
                 if event.type == "completion":
                     break
                 self.route_event(event)
         except Exception as error:
-            self.stream_error = error
+            if not self._lifecycle.closed:
+                self.stream_error = error
         finally:
             self._close_event_stream(source)
-            for observer in self.observers:
-                try:
-                    observer(None, self.stream_error)
-                except Exception as error:  # noqa: PERF203 - notify remaining observers after an error
-                    if self.stream_error is None:
-                        self.stream_error = error
+            self._notify_reader_end()
             with self.changed:
-                self.terminal = True
-                for target in self.queues.values():
-                    target.put(None)
-                self.terminal_event.set()
-                self.changed.notify_all()
+                self._finish_reader()
+
+    def _notify_reader_end(self) -> None:
+        for observer in self.observers:
+            try:
+                observer(None, self.stream_error)
+            except Exception as error:  # noqa: PERF203 - notify remaining observers after an error
+                if self.stream_error is None:
+                    self.stream_error = error
+
+    def _finish_reader(self) -> None:
+        """End event delivery while holding the condition."""
+        if not self.terminal:
+            for target in self.queues.values():
+                target.put(None)
+            self.terminal_event.set()
+        self.changed.notify_all()
 
     def route_event(self, event: OperationEvent) -> None:
-        with self.lock:
+        with self.changed:
+            if self._lifecycle.closed:
+                return
             if event.type == "size_cap":
                 self.size_cap = event
                 for target in (*self.queues.values(), *self.pending_events.values()):
@@ -338,7 +442,7 @@ class Operation(OperationContract):
         # call could run; if the operation already ended, closes the handle immediately
         # so a subprocess whose exit raced ahead of this registration doesn't hang forever
         subprocess_queue: queue.Queue[OperationEvent | None] = queue.Queue()
-        with self.lock:
+        with self.changed:
             buffered = self.pending_events.pop(spid, None)
             if buffered is not None:
                 while not buffered.empty():
@@ -373,6 +477,8 @@ class Operation(OperationContract):
         subprocess_args = list(args) if args else ...
         deadline = time.monotonic() + SUBPROCESS_READY_TIMEOUT
         while True:
+            if self._lifecycle.closed:
+                raise RuntimeError(HANDLE_CLOSED)
             try:
                 spid = self.client.operation_subprocess_create(
                     self.uuid,
@@ -405,24 +511,46 @@ class Operation(OperationContract):
         """
         return SubprocessHandle(self, spid, events_queue)
 
+    def kill(self) -> None:
+        """Wait for the cancellation request to settle and close this handle."""
+        with self.changed:
+            attempt, owner = self._lifecycle.begin_kill(Future)
+        self._join_cancel(attempt, owner)
+
     def shutdown(self) -> None:
+        with self.changed:
+            if self._lifecycle.closed:
+                return
+            pending, _ = self._lifecycle.begin_shutdown(Future, fallback=False)
         try:
-            if self.stream_error is not None:
-                self.cancel()
-            elif not self.terminal and not self.cancel_requested:
-                try:
-                    # Without a reader, no event can confirm graceful completion.
-                    if self.consumer_thread is not None:
-                        self.signal(DEFAULT_SHUTDOWN_SIGNAL)
-                        self.terminal_event.wait(timeout=self.shutdown_timeout)
-                finally:
-                    if not self.terminal:
-                        self.cancel()
+            if pending is None:
+                self._shutdown_remote()
+            else:
+                pending.result()
         finally:
-            if self.consumer_thread is not None:
+            if self._lifecycle.phase is HandlePhase.OPEN and self.consumer_thread is not None:
                 self.consumer_thread.join(timeout=self.shutdown_timeout)
-        if self.stream_error is not None:
+        if self._lifecycle.phase is HandlePhase.OPEN and self.stream_error is not None:
             raise self.stream_error
+
+    def _shutdown_remote(self) -> None:
+        try:
+            with self.changed:
+                signal = (
+                    self._lifecycle.may_signal
+                    and self.consumer_thread is not None
+                    and self.stream_error is None
+                    and not self.terminal
+                )
+            if signal:
+                self.signal(DEFAULT_SHUTDOWN_SIGNAL)
+                self.terminal_event.wait(timeout=self.shutdown_timeout)
+        finally:
+            with self.changed:
+                attempt, owner = self._lifecycle.begin_shutdown(
+                    Future, fallback=self.stream_error is not None or not self.terminal
+                )
+            self._join_cancel(attempt, owner)
 
 
 class SubprocessHandle(SubprocessContract):
