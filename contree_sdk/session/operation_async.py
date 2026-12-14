@@ -151,8 +151,12 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
                         if self.stream_error is not None:
                             raise self.stream_error
                         return
-                    with suppress(asyncio.TimeoutError):
+                    try:
                         await asyncio.wait_for(self.changed.wait(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        if self._lifecycle.closed:
+                            raise RuntimeError(HANDLE_CLOSED) from None
+                        raise
                     continue
                 event = self.history[cursor]
                 cursor += 1
@@ -291,10 +295,13 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - the handle expo
                 request = self._lifecycle.may_cancel_vm
             if request:
                 await self.cancel()
-                self._lifecycle.observe_cancel_acknowledgement()
         except ConflictError as error:
             self._lifecycle.observe_cancel_conflict()
             conflict = error
+        else:
+            if request:
+                async with self.changed:
+                    self._lifecycle.observe_cancel_return()
         finally:
             async with self.changed:
                 closed = self._lifecycle.finish()

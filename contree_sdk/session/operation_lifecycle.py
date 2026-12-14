@@ -56,6 +56,11 @@ class OperationLifecycle(Generic[Attempt]):
         if self.may_cancel_vm:
             self.vm = VMEvidence.CANCEL_SETTLED
 
+    def observe_cancel_return(self) -> None:
+        """Infer acknowledgement from a successful hook only while the VM is unconfirmed."""
+        if self.may_cancel_vm:
+            self.observe_cancel_acknowledgement()
+
     def observe_cancel_conflict(self) -> None:
         self.cancel_acknowledged = True
         self.observe_terminal()

@@ -488,6 +488,11 @@ A blocked transport read can outlive that wait. A terminal status or completion
 event suppresses any remaining guest signal or cancellation request. If the VM's
 state is still unconfirmed after the grace period, shutdown requests cancellation.
 
+If your `cancel()` override sends DELETE directly, set
+`self.cancel_requested = True` after the server accepts the request. This
+records the acknowledgement even if the handle observes terminal status before
+the override returns.
+
 Custom implementations of `OperationContract` and `AsyncOperationContract` can
 override `kill()` to support explicit closure. The default method raises
 `NotImplementedError`.

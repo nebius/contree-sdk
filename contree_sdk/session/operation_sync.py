@@ -285,7 +285,7 @@ class Operation(OperationContract):  # noqa: PLR0904 - the handle exposes the op
             if isinstance(failure, ConflictError):
                 self._lifecycle.observe_cancel_conflict()
             elif request and failure is None:
-                self._lifecycle.observe_cancel_acknowledgement()
+                self._lifecycle.observe_cancel_return()
             if self._lifecycle.finish():
                 self.stream_error = RuntimeError(HANDLE_CLOSED)
                 self._finish_reader()

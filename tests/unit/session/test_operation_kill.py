@@ -455,19 +455,27 @@ async def test_async_kill_closes_when_cancellation_fails_with_eager_task_factory
     assert len(client.calls_for("cancel_operation")) == 1
 
 
-async def test_async_kill_rechecks_status_after_an_ordinary_cancel_fails(monkeypatch):
+@pytest.mark.parametrize("finalizer", ["kill", "shutdown"])
+@pytest.mark.parametrize("status_code", [202, 409, 503])
+async def test_async_lifecycle_cancel_preserves_concurrent_terminal_status(monkeypatch, finalizer, status_code):
     client = ContreeAsyncClient()
-    client.mock("get_operation_status", operation_response())
+    terminal = operation_response()
+    client.mock("get_operation_status", terminal)
     first_started = asyncio.Event()
     lifecycle_started = asyncio.Event()
     release = asyncio.Event()
     calls = []
+    failure = {409: ConflictError(409, "already settled"), 503: ServerError(503, "unavailable")}.get(status_code)
+    conflict = ConflictError(409, "already settled")
 
     async def cancel(uuid):
         calls.append(uuid)
+        if len(calls) > 1:
+            raise conflict
         first_started.set()
         await release.wait()
-        raise ServerError(503, "unavailable")
+        if failure is not None:
+            raise failure
 
     class OverriddenCancel(AsyncOperation):
         async def cancel(self):
@@ -479,17 +487,28 @@ async def test_async_kill_rechecks_status_after_an_ordinary_cancel_fails(monkeyp
     operation = OverriddenCancel(client, "op-1")
     ordinary = asyncio.create_task(operation.cancel())
     await asyncio.wait_for(first_started.wait(), HANG_GUARD)
-    killing = asyncio.create_task(operation.kill())
+    finalizing = asyncio.create_task(getattr(operation, finalizer)())
     try:
         await asyncio.wait_for(lifecycle_started.wait(), HANG_GUARD)
         assert (await operation.status()).status is OperationStatus.SUCCESS
     finally:
         release.set()
-        completed = await asyncio.wait_for(asyncio.gather(ordinary, killing, return_exceptions=True), HANG_GUARD)
+        completed = await asyncio.wait_for(asyncio.gather(ordinary, finalizing, return_exceptions=True), HANG_GUARD)
 
-    assert isinstance(completed[0], ServerError)
-    assert completed[1] is None
+    assert completed == [failure, None]
+    assert operation.response is terminal
     assert calls == ["op-1"]
+    assert operation.cancel_requested is (status_code != 503)
+    if finalizer == "shutdown":
+        if status_code == 503:
+            with pytest.raises(ConflictError) as caught:
+                await operation.cancel()
+            assert caught.value is conflict
+            assert operation.cancel_requested
+            assert calls == ["op-1", "op-1"]
+        else:
+            await operation.cancel()
+            assert calls == ["op-1"]
 
 
 @pytest.mark.parametrize("interrupted", ["stream close", "EOF observer"])
@@ -540,7 +559,24 @@ def test_sync_kill_reuses_successful_graceful_cancel_override():
     operation = OverriddenCancel(client, "op-1")
 
     operation.shutdown()
+    assert operation.cancel_requested
     operation.kill()
+
+    assert len(client.calls_for("cancel_operation")) == 1
+
+
+async def test_async_kill_reuses_successful_graceful_cancel_override():
+    class OverriddenCancel(AsyncOperation):
+        async def cancel(self):
+            await self.client.cancel_operation(self.uuid)
+
+    client = ContreeAsyncClient()
+    client.mock("cancel_operation", None)
+    operation = OverriddenCancel(client, "op-1")
+
+    await operation.shutdown()
+    assert operation.cancel_requested
+    await operation.kill()
 
     assert len(client.calls_for("cancel_operation")) == 1
 
@@ -575,20 +611,26 @@ async def test_async_shutdown_cancels_without_signaling_after_read_failure():
     assert len(client.calls_for("cancel_operation")) == 1
 
 
-def test_sync_kill_rechecks_status_when_cancel_override_delegates_to_transport_thread(monkeypatch):
+@pytest.mark.parametrize("finalizer", ["kill", "shutdown"])
+@pytest.mark.parametrize("status_code", [202, 409, 503])
+def test_sync_lifecycle_cancel_preserves_concurrent_terminal_status(monkeypatch, finalizer, status_code):
     client = ContreeClient()
-    client.mock("get_operation_status", operation_response())
+    terminal = operation_response()
+    client.mock("get_operation_status", terminal)
     first_started = threading.Event()
     delegated = threading.Event()
     release = threading.Event()
     requests = []
-    failure = OSError("first request failed")
+    failure = {409: ConflictError(409, "already settled"), 503: ServerError(503, "unavailable")}.get(status_code)
+    conflict = ConflictError(409, "already settled")
 
     def cancel(uuid):
         requests.append(uuid)
-        if len(requests) == 1:
-            first_started.set()
-            assert release.wait(HANG_GUARD)
+        if len(requests) > 1:
+            raise conflict
+        first_started.set()
+        assert release.wait(HANG_GUARD)
+        if failure is not None:
             raise failure
 
     monkeypatch.setattr(client, "cancel_operation", cancel)
@@ -605,16 +647,28 @@ def test_sync_kill_rechecks_status_when_cancel_override_delegates_to_transport_t
         operation = DelegatedCancel(client, "op-1")
         ordinary = callers.submit(operation.cancel)
         assert first_started.wait(HANG_GUARD)
-        killing = callers.submit(operation.kill)
+        finalizing = callers.submit(getattr(operation, finalizer))
         try:
             assert delegated.wait(HANG_GUARD)
             assert operation.status().status is OperationStatus.SUCCESS
         finally:
             release.set()
         assert ordinary.exception(timeout=HANG_GUARD) is failure
-        killing.result(timeout=HANG_GUARD)
+        finalizing.result(timeout=HANG_GUARD)
 
-    assert requests == ["op-1"]
+        assert operation.response is terminal
+        assert requests == ["op-1"]
+        assert operation.cancel_requested is (status_code != 503)
+        if finalizer == "shutdown":
+            if status_code == 503:
+                with pytest.raises(ConflictError) as caught:
+                    operation.cancel()
+                assert caught.value is conflict
+                assert operation.cancel_requested
+                assert requests == ["op-1", "op-1"]
+            else:
+                operation.cancel()
+                assert requests == ["op-1"]
 
 
 def test_sync_standalone_shutdown_reports_409_and_settles_cancellation():
