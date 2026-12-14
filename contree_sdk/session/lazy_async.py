@@ -14,6 +14,7 @@ from typing import Literal
 from contree_client.models import DirectoryList, GrepResult, InstanceResourcesLimits, InstanceResult, OperationEvent
 
 from contree_sdk.compat import Self
+from contree_sdk.exceptions import SubprocessCreateRejectedError
 from contree_sdk.execution import AsyncExecutor, RunRequest
 from contree_sdk.file_io import run_file_io
 from contree_sdk.inspection import AsyncImageInspector
@@ -251,7 +252,7 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
             self.worker = asyncio.create_task(self._control(), name=f"lazy-{self.session_id}")
         self._notify()
 
-    async def _admit_and_spawn(
+    async def _admit_and_spawn(  # noqa: PLR0912, PLR0915 - admission and spawn share one lock
         self, request: RunRequest
     ) -> tuple[AsyncOperationContract, AsyncSubprocessContract, float | None]:
         await self.session.ensure_ready()
@@ -308,6 +309,18 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
                     stdin_open=request.stdin_open,
                     truncate_output_at=request.truncate_output_at,
                 )
+            except SubprocessCreateRejectedError:
+                self.state.creating -= 1
+                try:
+                    self.lifecycle_policy.notify(SnapshotEvent.COMMAND_FINISHED)
+                except asyncio.CancelledError as error:
+                    self.state.fail(error)
+                    raise
+                except Exception as error:
+                    self.state.fail(error)
+                finally:
+                    self._notify()
+                raise
             except BaseException as error:
                 self.state.creating -= 1
                 self.state.fail(error)
@@ -322,7 +335,8 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
             return await self._admit_and_spawn(request)
         except BaseException:
             if self.state.error is not None:
-                self.lifecycle_policy.notify(SnapshotEvent.CLOSE)
+                with suppress(Exception):
+                    self.lifecycle_policy.notify(SnapshotEvent.CLOSE)
             if self.state.error is not None and self.operation is not None:
                 with suppress(Exception):
                     await self.operation.cancel()

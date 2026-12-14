@@ -19,9 +19,10 @@ class SnapshotEvent(Enum):
 
     RESET starts a new VM cycle. VM_STARTING precedes the VM spawn request.
     COMMAND_STARTED reserves an accepted command
-    before its subprocess is created. COMMAND_FINISHED confirms its exit event,
-    including nonzero exits. INSPECTION_STARTED/FINISHED bracket a live filesystem
-    request, including its stream. They affect idle time, not command counts.
+    before its subprocess is created. COMMAND_FINISHED releases that activity
+    after the exit event or a confirmed creation rejection. INSPECTION_STARTED/FINISHED
+    bracket a live filesystem request, including its stream. They affect idle time,
+    not command counts.
     CLOSE releases resources after completion or failure.
     """
 

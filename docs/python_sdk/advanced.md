@@ -283,6 +283,12 @@ for clients they create. Pass `retry=RetryPolicy(...)` to customize the policy,
 or `retry=None` to disable retries. A supplied `client=` keeps its configuration.
 Retry decisions and delays remain the responsibility of contree-client.
 
+Keep `retry_unsafe=False` (the default) for `AsyncLazySession`. If you enable
+unsafe retries and allow multiple attempts, a lost reply can cause a subprocess
+to start twice. The SDK cannot tell whether an earlier attempt started a process,
+so it skips its readiness retry on `409 PENDING` or `425` and may cancel the VM
+even when the last attempt returned `422`.
+
 Uploaded-file cache entries are separated by endpoint, project, and token. The
 cache does not replace history storage or enable uploads to an already running
 LazySession VM.

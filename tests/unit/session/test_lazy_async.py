@@ -2,6 +2,9 @@ import asyncio
 from dataclasses import replace
 
 import pytest
+from contree_client import RetryPolicy
+from contree_client.base import ContreeAsyncClient
+from contree_client.exceptions import APIConnectionError, ConflictError, TooEarlyError, UnprocessableEntityError
 from contree_client.models import (
     FileResponse,
     InstanceResourcesLimits,
@@ -302,6 +305,130 @@ async def test_timeout_kills_only_the_subprocess():
         assert client.calls_for("operation_subprocess_kill")[0].args == ("op-1", 2)
     finally:
         await lazy.close(timeout=2)
+
+
+@pytest.mark.parametrize("retry", [None, RetryPolicy(), RetryPolicy(retry_unsafe=True, max_attempts=1)])
+async def test_definitive_create_rejection_preserves_vm_and_releases_idle_activity(retry):
+    client = LiveAsyncClient()
+    client.retry = retry
+    timers = ManualTimers()
+    policy = IdleSnapshotPolicy(1, timer_factory=timers.start)
+    async with AsyncLazySession(ContreeAsyncSession(client, image="base"), snapshot_policy=policy) as lazy:
+        await lazy.run("first")
+        client.create_error = UnprocessableEntityError(422, "invalid working directory")
+        with pytest.raises(UnprocessableEntityError, match="invalid working directory") as rejected:
+            await lazy.run("bad", cwd="/missing")
+        assert rejected.value.status == 422
+        assert lazy.error is None
+        assert lazy.state.creating == 0
+        assert not client.calls_for("cancel_operation")
+        assert not client.calls_for("operation_subprocess_kill")
+
+        client.create_error = None
+        assert exit_code_of(await lazy.run("next", cwd="/")) == 0
+        assert [call.args[0] for call in client.calls_for("operation_subprocess_create")] == ["op-1"] * 3
+        assert len(client.calls_for("spawn_instance")) == 1
+        assert not client.calls_for("cancel_operation")
+
+        timers.advance(1)
+        await wait_state(lazy, lambda: lazy.phase == "cold")
+        assert lazy.last_entry is not None
+        assert lazy.last_entry.image_uuid == "image-op-1"
+
+
+@pytest.mark.parametrize(
+    ("error_type", "status", "message"),
+    [
+        (UnprocessableEntityError, 422, "invalid working directory"),
+        (TooEarlyError, 425, "control channel not connected"),
+        (ConflictError, 409, "PENDING"),
+    ],
+)
+async def test_unsafe_retry_error_blocks_snapshot(monkeypatch, error_type, status, message):
+    client = LiveAsyncClient()
+    client.retry = RetryPolicy(retry_unsafe=True, max_attempts=2, delays=(0,))
+    client.auto_exit = False
+    create = client.operation_subprocess_create
+    rejected = error_type(status, message)
+    requests = []
+
+    async def request(spec):
+        requests.append(spec)
+        if len(requests) == 1:
+            await create("op-1", "ambiguous")
+            raise APIConnectionError("response lost after spawn")
+        raise rejected
+
+    monkeypatch.setattr(client, "request", request)
+    create_with_retry = ContreeAsyncClient.operation_subprocess_create.__get__(client)
+    monkeypatch.setattr(client, "operation_subprocess_create", create_with_retry)
+    lazy = AsyncLazySession(ContreeAsyncSession(client, image="base"))
+    try:
+        with pytest.raises(error_type) as raised:
+            await lazy.spawn("ambiguous")
+        assert [(spec.method, spec.path) for spec in requests] == [("POST", "/operations/op-1/subprocesses")] * 2
+        assert client.processes == 2
+        with pytest.raises(RuntimeError, match="LazySession failed"):
+            await lazy.snapshot(timeout=2)
+        assert raised.value is rejected
+        assert lazy.error is rejected
+        assert client.calls_for("cancel_operation")
+        assert not client.calls_for("operation_subprocess_kill")
+    finally:
+        await lazy.abort()
+
+
+@pytest.mark.parametrize(
+    ("timer_error_type", "expected_error_type"),
+    [(OSError, UnprocessableEntityError), (asyncio.CancelledError, asyncio.CancelledError)],
+)
+async def test_spawn_error_when_idle_policy_fails(timer_error_type, expected_error_type):
+    client = LiveAsyncClient()
+    client.create_error = UnprocessableEntityError(422, "invalid working directory")
+    timer_error = timer_error_type("cannot schedule idle snapshot")
+
+    def failing_timer_factory(seconds, callback):
+        raise timer_error
+
+    policy = IdleSnapshotPolicy(1, timer_factory=failing_timer_factory)
+    lazy = AsyncLazySession(ContreeAsyncSession(client, image="base"), snapshot_policy=policy)
+    try:
+        with pytest.raises(expected_error_type) as rejected:
+            await lazy.spawn("bad", cwd="/missing")
+        if isinstance(rejected.value, UnprocessableEntityError):
+            assert rejected.value.status == 422
+            assert rejected.value.__cause__ is client.create_error
+        else:
+            assert rejected.value is timer_error
+        assert lazy.error is timer_error
+        assert lazy.phase == "failed"
+        assert lazy.state.creating == 0
+        assert client.calls_for("cancel_operation")
+    finally:
+        await lazy.abort()
+
+
+async def test_lost_create_response_after_guest_start_fails_without_retry(monkeypatch):
+    client = LiveAsyncClient()
+    create = client.operation_subprocess_create
+
+    async def create_then_lose_response(operation_id, command, **kwargs):
+        await create(operation_id, command, **kwargs)
+        raise APIConnectionError("response lost after spawn")
+
+    monkeypatch.setattr(client, "operation_subprocess_create", create_then_lose_response)
+    lazy = AsyncLazySession(ContreeAsyncSession(client, image="base"))
+    try:
+        with pytest.raises(APIConnectionError, match="response lost after spawn"):
+            await lazy.spawn("ambiguous")
+        assert client.processes == 2
+        assert lazy.phase == "failed"
+        assert client.calls_for("cancel_operation")
+        with pytest.raises(RuntimeError, match="LazySession failed"):
+            await lazy.spawn("next")
+        assert len(client.calls_for("operation_subprocess_create")) == 1
+    finally:
+        await lazy.abort()
 
 
 async def test_cancelled_create_fails_epoch_without_claiming_no_active_processes():

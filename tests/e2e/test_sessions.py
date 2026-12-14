@@ -2,10 +2,12 @@ import os
 
 import pytest
 from contree_client.asyncio import ContreeAsyncClient
+from contree_client.exceptions import UnprocessableEntityError
 from contree_client.models import StreamRepr
 from contree_client.sync import ContreeClient
 
-from contree_sdk.session import ContreeAsyncSession, ContreeSession
+from contree_sdk.session import AsyncLazySession, ContreeAsyncSession, ContreeSession, IdleSnapshotPolicy
+from contree_sdk.session.base import exit_code_of
 from contree_sdk.store import AsyncSQLiteStore, SyncSQLiteStore
 
 
@@ -79,3 +81,39 @@ async def test_async_files_branching_and_persistent_resume(image, tmp_path):
             assert resumed.env == {"MODE": "main"}
     finally:
         await store.close()
+
+
+async def test_missing_cwd_keeps_note_in_same_vm(image, monkeypatch):
+    delete_requests = []
+    async with ContreeAsyncClient.from_profile(timeout=30, retry=None) as client:
+        request = client.request
+
+        async def record_request(spec):
+            if spec.method == "DELETE":
+                delete_requests.append(spec.path)
+            return await request(spec)
+
+        monkeypatch.setattr(client, "request", record_request)
+        session = ContreeAsyncSession(client, image=image, network_enabled=False)
+        async with AsyncLazySession(session, snapshot_policy=IdleSnapshotPolicy(120), vm_timeout=180) as lazy:
+            written = await lazy.run(shell="echo 'черновик' > /tmp/note.txt && cat /proc/sys/kernel/random/boot_id")
+            assert exit_code_of(written) == 0
+            assert isinstance(written.stdout, StreamRepr)
+            boot_id = written.stdout.as_text().strip()
+            assert boot_id
+            assert lazy.operation is not None
+            operation_id = lazy.operation.uuid
+
+            with pytest.raises(UnprocessableEntityError, match="invalid working directory") as rejected:
+                await lazy.run("/bin/ls", cwd="/__contree_missing_cwd__")
+            assert rejected.value.status == 422
+            assert not delete_requests
+
+            read = await lazy.run(shell="cat /tmp/note.txt && cat /proc/sys/kernel/random/boot_id", cwd="/")
+            assert exit_code_of(read) == 0
+            assert isinstance(read.stdout, StreamRepr)
+            assert read.stdout.as_text().splitlines() == ["черновик", boot_id]
+            assert lazy.operation is not None
+            assert lazy.operation.uuid == operation_id
+            assert not delete_requests
+        assert f"/operations/{operation_id}" not in delete_requests

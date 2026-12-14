@@ -198,7 +198,14 @@ class AsyncOperationContract(ABC):
         stdin: str | bytes | None = None,
         stdin_open: bool = False,
         truncate_output_at: int | None = None,
-    ) -> AsyncSubprocessContract: ...
+    ) -> AsyncSubprocessContract:
+        """Start a subprocess and return its handle.
+
+        Raises:
+            SubprocessCreateRejectedError: The creation RPC confirmed that no subprocess started.
+
+        """
+        ...
 
     @abstractmethod
     async def shutdown(self) -> None: ...
