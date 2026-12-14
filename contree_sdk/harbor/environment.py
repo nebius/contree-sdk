@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import math
 import sys
 import tarfile
 from contextlib import AsyncExitStack, aclosing
 from functools import cached_property
+from ipaddress import ip_network
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
+from typing import Literal
 
-from contree_client.models import InstanceResourcesLimits, InstanceResultState, StreamRepr
+from contree_client.models import (
+    InstanceResourcesLimits,
+    InstanceResultState,
+    NetworkPolicyCIDRRule,
+    NetworkPolicyDomainRule,
+    StreamRepr,
+)
 from contree_client.types import ContreeAsyncClient
 from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.environments.capabilities import EnvironmentCapabilities, EnvironmentResourceCapabilities
@@ -20,6 +29,13 @@ from harbor.environments.definition import (
     DOCKERFILE_NAME,
     should_upload_environment_dir,
     should_use_prebuilt_docker_image,
+)
+from harbor.models.task.config import (
+    NetworkAllowlistEntryType,
+    NetworkMode,
+    NetworkPolicy,
+    classify_network_allowlist_entry,
+    normalize_allowed_hosts,
 )
 from harbor.models.trial.paths import EnvironmentPaths
 
@@ -34,6 +50,7 @@ from contree_sdk.connection import ConnectionConfig, owned_resources_async
 from contree_sdk.file_io import run_file_io, write_download_async
 from contree_sdk.session import IdleSnapshotPolicy
 from contree_sdk.session.cleanup import await_cleanup
+from contree_sdk.session.networking import validate_policy_uuid
 
 
 def extract_directory_archive(archive_path: Path, target_dir: Path) -> None:
@@ -72,10 +89,18 @@ class ConTreeEnvironment(BaseEnvironment):
             raise TypeError(f"Unknown ConTree environment options: {', '.join(sorted(unknown))}")
         self._snapshot_idle_sec = snapshot_idle_sec
         self._contree_client = contree_client
+        self._active_client: ContreeAsyncClient | None = None
+        self._policy_uuids: dict[tuple[str, ...], str] = {}
+        self._network_lock = asyncio.Lock()
         self._stack = AsyncExitStack()
         self._lazy_session: AsyncLazySession | None = None
         self._closing = False
         super().__init__(*args, **kwargs)
+        # Harbor retains a supplied policy object, or creates a fresh public policy when omitted.
+        selected = self.network_policy
+        if kwargs.get("network_policy") is None and not any(arg is selected for arg in args):
+            self._network_policy = self.task_env_config.resolve_baseline()
+            self.validate_network_policy_support()
 
     @staticmethod
     def type() -> str:
@@ -83,7 +108,17 @@ class ConTreeEnvironment(BaseEnvironment):
 
     @cached_property
     def capabilities(self) -> EnvironmentCapabilities:
-        return EnvironmentCapabilities(disable_internet=True)
+        return EnvironmentCapabilities(
+            disable_internet=True,
+            dynamic_network_policy=True,
+            network_allowlist=True,
+            network_allowlist_hostnames=True,
+            network_allowlist_wildcard_hostnames=True,
+            network_allowlist_ipv4_addresses=True,
+            network_allowlist_ipv6_addresses=True,
+            network_allowlist_ipv4_cidrs=True,
+            network_allowlist_ipv6_cidrs=True,
+        )
 
     @classmethod
     def resource_capabilities(cls) -> EnvironmentResourceCapabilities:
@@ -99,7 +134,6 @@ class ConTreeEnvironment(BaseEnvironment):
             raise ValueError("ConTree does not support GPU types.")
         if config.mcp_servers:
             raise ValueError("ConTree does not yet support task MCP servers.")
-        self.validate_network_policy_support(config.resolve_baseline())
         self._validate_mounts()
 
     def _validate_mounts(self) -> None:
@@ -127,6 +161,61 @@ class ConTreeEnvironment(BaseEnvironment):
             raise RuntimeError("ConTree environment is not running; call start() first.")
         return self._lazy_session
 
+    async def _network_settings(self, policy: NetworkPolicy) -> tuple[bool, str | None]:
+        if policy.network_mode != NetworkMode.ALLOWLIST or not policy.allowed_hosts:
+            return policy.network_mode == NetworkMode.PUBLIC, None
+
+        if self._active_client is None:
+            raise RuntimeError("ConTree client is unavailable")
+        # A NetworkPolicy supplied directly to Harbor can skip the task.toml field validators.
+        hosts = tuple(sorted(set(normalize_allowed_hosts(policy.allowed_hosts))))
+        if hosts in self._policy_uuids:
+            return True, self._policy_uuids[hosts]
+
+        cidrs = []
+        domains = []
+        protocols: tuple[Literal["tcp", "udp"], ...] = ("tcp", "udp")
+        for host in hosts:
+            kind = classify_network_allowlist_entry(host)
+            if kind in {NetworkAllowlistEntryType.HOSTNAME, NetworkAllowlistEntryType.WILDCARD_HOSTNAME}:
+                # Harbor's leading wildcard covers one or more labels. ConTree's "*" covers exactly one.
+                domain = f"**.{host}" if host.startswith("*.") else host
+                domains.extend(NetworkPolicyDomainRule(domain=domain, proto=proto) for proto in protocols)
+            else:
+                cidr = str(ip_network(host))
+                cidrs.extend(NetworkPolicyCIDRRule(cidr=cidr, proto=proto) for proto in protocols)
+        created = await self._active_client.create_network_policy(cidrs=cidrs, domains=domains)
+        uuid = validate_policy_uuid(created.uuid)
+        self._policy_uuids[hosts] = uuid
+        return True, uuid
+
+    async def set_network_policy(self, network_policy: NetworkPolicy) -> None:
+        """Serialize Harbor's selection check, snapshot and publication of the new phase policy."""
+        async with self._network_lock:
+            try:
+                await super().set_network_policy(network_policy)
+            except BaseException:
+                # Harbor can proceed to verification after a failed switch.
+                await self._discard_failed_session()
+                raise
+
+    async def _apply_network_policy(self, network_policy: NetworkPolicy) -> None:
+        session = self._require_lazy()
+        enabled, uuid = await self._network_settings(network_policy)
+        # A disabled interface retains its old policy. Select the new rules before enabling it.
+        if enabled and session.network_policy_uuids != ((uuid,) if uuid is not None else ()):
+            await session.change_network_policy(uuid)
+        if session.network_enabled != enabled:
+            await session.change_network_enabled(enabled)
+
+    async def _discard_failed_session(self) -> None:
+        self._lazy_session = None
+        self._active_client = None
+        try:
+            await self._stack.__aexit__(*sys.exc_info())
+        except (Exception, asyncio.CancelledError):
+            self.logger.warning("Failed to clean up ConTree environment", exc_info=True)
+
     async def start(self, force_build: bool) -> None:
         if self._lazy_session is not None:
             raise RuntimeError("ConTree environment is already started.")
@@ -135,14 +224,16 @@ class ConTreeEnvironment(BaseEnvironment):
             self._closing = False
             await self._start(force_build)
         except BaseException:
-            self._lazy_session = None
-            await self._stack.__aexit__(*sys.exc_info())
+            await self._discard_failed_session()
             raise
 
     async def _start(self, force_build: bool) -> None:
         docker_image = self.task_env_config.docker_image
         resources = await self._stack.enter_async_context(owned_resources_async())
         client = await ConnectionConfig(client=self._contree_client).open_async(resources)
+        self._active_client = client
+        self._stack.callback(self._policy_uuids.clear)
+        network_enabled, network_policy = await self._network_settings(self.network_policy)
         if docker_image and should_use_prebuilt_docker_image(
             self.environment_dir, docker_image=docker_image, force_build=force_build
         ):
@@ -169,7 +260,8 @@ class ConTreeEnvironment(BaseEnvironment):
                 image=contree_image,
                 session_id=self.session_id,
                 client=client,
-                network_enabled=not self._network_disabled,
+                network_enabled=network_enabled,
+                network_policy=network_policy,
                 resources_limits=resources_limits,
                 session_kwargs={"snapshot_policy": snapshot_policy},
             )
@@ -199,6 +291,7 @@ class ConTreeEnvironment(BaseEnvironment):
                 await await_cleanup(self._lazy_session.abort())
         finally:
             self._lazy_session = None
+            self._active_client = None
             await await_cleanup(self._stack.aclose())
 
     async def exec(

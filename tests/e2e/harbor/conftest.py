@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from pathlib import Path
+from textwrap import dedent
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -18,6 +20,39 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption("--harbor-suite", choices=["sample", "full"], default="sample")
     group.addoption("--harbor-workers", type=int, default=10, help="Concurrent Harbor trials")
     group.addoption("--harbor-jobs-dir", default="_tmp/harbor-e2e", help="Retained Harbor run artifacts")
+
+
+@pytest.fixture
+def run_oracle_trial(
+    tmp_path: Path, record_property: Callable[[str, str], None]
+) -> Callable[[str, dict[str, str]], Awaitable[None]]:
+    from harbor.models.trial.config import AgentConfig, EnvironmentConfig, TaskConfig, TrialConfig
+    from harbor.trial.trial import Trial
+
+    async def run(name: str, files: dict[str, str]) -> None:
+        task_dir = tmp_path / name
+        for filename, content in files.items():
+            path = task_dir / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(dedent(content).lstrip(), encoding="utf-8", newline="\n")
+
+        config = TrialConfig(
+            task=TaskConfig(path=task_dir),
+            agent=AgentConfig(name="oracle"),
+            environment=EnvironmentConfig(import_path="contree_sdk.harbor:ConTreeEnvironment"),
+            trials_dir=tmp_path / "trials",
+            trial_name=name,
+        )
+        artifacts = config.trials_dir / name
+        record_property("harbor_artifacts", str(artifacts))
+        trial = await Trial.create(config)
+        result = await trial.run()
+        if result.exception_info is not None:
+            pytest.fail(f"{result.exception_info}\nArtifacts: {artifacts}")
+        if result.verifier_result is None or result.verifier_result.rewards != {"reward": 1.0}:
+            pytest.fail(f"Unexpected verifier result: {result.verifier_result}\nArtifacts: {artifacts}")
+
+    return run
 
 
 @pytest.fixture(scope="module")
