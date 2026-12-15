@@ -39,6 +39,7 @@ code = '''
 def use(operation: OperationContract):
     assert_type(operation.events(), Iterator[OperationEvent])
     assert_type(operation.wait(), InstanceResult)
+    assert_type(operation.kill(), None)
     process = operation.run("cat", stdin=b"data")
     assert_type(process, SubprocessContract)
     assert_type(iter(process), Iterator[OperationEvent])
@@ -53,6 +54,7 @@ code = '''
 async def use(operation: AsyncOperationContract, chunks: AsyncIterable[str | bytes]):
     assert_type(operation.events(), AsyncIterator[OperationEvent])
     assert_type(await operation.wait(), InstanceResult)
+    assert_type(await operation.kill(), None)
     process = await operation.run("cat", stdin=b"data")
     assert_type(process, AsyncSubprocessContract)
     assert_type(aiter(process), AsyncIterator[OperationEvent])

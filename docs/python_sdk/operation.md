@@ -238,6 +238,29 @@ Sharing applies to one `Operation` or `AsyncOperation` object. Constructing anot
 handle for the same UUID creates a separate owner and can open another stream.
 Reuse the existing handle when consumers run in the same application.
 
+## Stop observing and cancel an operation
+
+Use `operation.kill()` in synchronous code or `await operation.kill()` in
+asynchronous code. The SDK waits for the cancellation request to settle, then
+permanently closes that handle. An acknowledged cancellation or known
+completion lets the SDK skip the request. HTTP 202 and 409 both allow `kill()`
+to close the handle successfully. The service can still be stopping the VM
+when `kill()` returns.
+
+The handle closes even if the cancellation request fails. The SDK propagates
+the failure and releases local consumers while transport cleanup continues.
+After closure, `events()` and `wait()` raise
+`RuntimeError("operation handle is closed")`, including for buffered events
+and cached results. Results you already received remain usable.
+Concurrent `kill()` calls share the request. After closure, repeated `kill()`
+calls and exit from the operation context return immediately. If the async
+caller is cancelled, `kill()` finishes the request and closes the handle
+before propagating cancellation.
+
+Use `cancel()` to request cancellation and continue observing the operation.
+Use `shutdown()` for graceful termination with a cancellation fallback.
+Graceful shutdown and ordinary context exit preserve event replay.
+
 ## Keep the result image
 
 `spawn()` retains the result image by default. Wait for completion, then call

@@ -23,14 +23,20 @@ async def _abort_async(operation: AsyncOperationContract) -> None:
         await operation.shutdown()
 
 
-async def await_cleanup(cleanup: Coroutine[object, object, None]) -> None:
+def retrieve_task_exception(task: asyncio.Task[None]) -> None:
+    """Retrieve a background error even when no caller remains to await it."""
+    if not task.cancelled():
+        task.exception()
+
+
+async def await_cleanup(cleanup: Coroutine[object, object, object] | asyncio.Task[object]) -> None:
     """Join cleanup despite repeated caller cancellation, then propagate cancellation.
 
     Raises:
         asyncio.CancelledError: The caller cancelled while cleanup was running.
 
     """
-    task = asyncio.create_task(cleanup)
+    task = asyncio.ensure_future(cleanup)
     cancelled = False
     while not task.done():
         try:
