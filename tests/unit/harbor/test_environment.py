@@ -162,26 +162,29 @@ async def test_network_mode_is_forwarded_to_sdk(network_backend, network_mode, n
     client.create_network_policy.assert_not_called()
 
 
+@pytest.fixture
+def allowlist_config():
+    return EnvironmentConfig(docker_image="base", network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["pypi.org"])
+
+
 @pytest.mark.parametrize("explicit", [None, NetworkPolicy()], ids=["inherit-allowlist", "explicit-public"])
 @pytest.mark.parametrize("positional", [False, True], ids=["keyword", "positional"])
-def test_direct_constructor_respects_network_policy(tmp_path, explicit, positional):
-    task = EnvironmentConfig(docker_image="base", network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["pypi.org"])
-    required = (tmp_path, "test", "network-policy", TrialPaths(trial_dir=tmp_path / "trial"), task)
+def test_direct_constructor_respects_network_policy(tmp_path, allowlist_config, explicit, positional):
+    required = (tmp_path, "test", "network-policy", TrialPaths(trial_dir=tmp_path / "trial"), allowlist_config)
     if positional:
         # Harbor's optional logger, resource overrides, enforcement modes, env and mounts precede the policy.
         env = ConTreeEnvironment(*required, None, None, None, None, None, None, "auto", "auto", None, None, explicit)
     else:
         env = ConTreeEnvironment(*required, network_policy=explicit)
-    assert env.network_policy == (task.resolve_baseline() if explicit is None else explicit)
+    assert env.network_policy == (allowlist_config.resolve_baseline() if explicit is None else explicit)
 
 
-async def test_environment_allowlist_uses_effective_harbor_hosts(network_backend):
+async def test_environment_allowlist_uses_effective_harbor_hosts(network_backend, allowlist_config):
     environment, client, factory, _ = network_backend
-    config = EnvironmentConfig(docker_image="base", network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["pypi.org"])
     effective = NetworkPolicy(
         network_mode=NetworkMode.ALLOWLIST,
         allowed_hosts=[
-            *config.resolve_baseline().allowed_hosts,
+            *allowlist_config.resolve_baseline().allowed_hosts,
             "*.example.org",
             "192.0.2.1",
             "2001:db8::1",
@@ -190,7 +193,7 @@ async def test_environment_allowlist_uses_effective_harbor_hosts(network_backend
         ],
     )
     client.create_network_policy.return_value.uuid = "00000000-0000-4000-8000-000000000001"
-    env = environment(config, network_policy=effective)
+    env = environment(allowlist_config, network_policy=effective)
     await env.start(False)
     rules = client.create_network_policy.await_args.kwargs
     for key, field, hosts in [
@@ -228,10 +231,9 @@ async def test_empty_baseline_switches_to_agent_and_back(network_backend):
     assert env.network_policy == baseline
 
 
-async def test_allowlist_is_reused_within_one_start(network_backend):
+async def test_allowlist_is_reused_within_one_start(network_backend, allowlist_config):
     environment, client, _, session = network_backend
-    config = EnvironmentConfig(docker_image="base", network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["pypi.org"])
-    env = environment(config)
+    env = environment(allowlist_config)
     uuid = "00000000-0000-4000-8000-000000000001"
     client.create_network_policy.return_value.uuid = uuid
     await env.start(False)

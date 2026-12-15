@@ -1,0 +1,13 @@
+[environment]
+docker_image = "python:3.12-slim"
+workdir = "/app"
+network_mode = "allowlist"
+allowed_hosts = ["8.8.8.8"]
+
+[environment.healthcheck]
+command = "python /app/probe.py 8.8.8.8 one.one.one.one"
+retries = 1
+
+[agent]
+network_mode = "allowlist"
+allowed_hosts = ["*.one.one.one"]
