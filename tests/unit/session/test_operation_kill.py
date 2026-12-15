@@ -5,8 +5,8 @@ from contextlib import nullcontext
 from dataclasses import replace
 
 import pytest
-from contree_client.exceptions import ConflictError, ServerError
-from contree_client.models import OperationStatus
+from contree_client.exceptions import APIConnectionError, ConflictError, ServerError
+from contree_client.models import FileSpec, OperationStatus
 from contree_client.testing import ContreeAsyncClient, ContreeClient
 
 from contree_sdk import AsyncLazySession, ContreeAsyncSession, LazySession
@@ -383,6 +383,196 @@ async def test_async_kill_and_shutdown_join_the_same_request(monkeypatch, first_
     await operation.shutdown()
     await operation.kill()
     assert requests == ["op-1"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        None,
+        ConflictError(409, "already settled"),
+        ServerError(503, "unavailable"),
+        APIConnectionError("connection lost"),
+    ],
+    ids=["202", "409", "503", "transport"],
+)
+def test_sync_kill_shares_outcome_with_graceful_shutdown(monkeypatch, failure):
+    client = ContreeClient()
+    client.mock("cancel_operation", error=failure)
+    signaled = threading.Event()
+    release_signal = threading.Event()
+    release_stream = threading.Event()
+    spawn = event("spawn", 1)
+    signals = []
+
+    def stream(*_args, **_kwargs):
+        yield spawn
+        release_stream.wait(HANG_GUARD)
+        yield event("exit", 1)
+
+    def signal(uuid, spid, *, signal):
+        signals.append((uuid, spid, signal))
+        signaled.set()
+        assert release_signal.wait(HANG_GUARD)
+
+    monkeypatch.setattr(client, "follow_operation_events", stream)
+    monkeypatch.setattr(client, "operation_subprocess_kill", signal)
+    operation = Operation(client, "op-1", shutdown_timeout=HANG_GUARD)
+    subscriber = operation.events()
+    assert next(subscriber) == spawn
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        graceful = pool.submit(operation.shutdown)
+        try:
+            assert signaled.wait(HANG_GUARD)
+            immediate = pool.submit(operation.kill)
+            if failure is None or isinstance(failure, ConflictError):
+                assert immediate.result(timeout=HANG_GUARD) is None
+            else:
+                assert immediate.exception(timeout=HANG_GUARD) is failure
+            pool.submit(operation.shutdown).result(timeout=HANG_GUARD)
+        finally:
+            release_signal.set()
+            release_stream.set()
+        assert graceful.exception(timeout=HANG_GUARD) is (None if isinstance(failure, ConflictError) else failure)
+
+    with operation, pytest.raises(RuntimeError, match=CLOSED):
+        next(subscriber)
+    operation.kill()
+    assert [call.args for call in client.calls_for("cancel_operation")] == [("op-1",)]
+    assert signals == [("op-1", 1, "SIGTERM")]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        None,
+        ConflictError(409, "already settled"),
+        ServerError(503, "unavailable"),
+        APIConnectionError("connection lost"),
+    ],
+    ids=["202", "409", "503", "transport"],
+)
+async def test_async_kill_shares_outcome_with_graceful_shutdown(monkeypatch, failure):
+    client = ContreeAsyncClient()
+    client.mock("cancel_operation", error=failure)
+    signaled = asyncio.Event()
+    spawn = event("spawn", 1)
+    signals = []
+
+    async def stream(*_args, **_kwargs):
+        yield spawn
+        await asyncio.Future()
+
+    async def signal(uuid, spid, *, signal):
+        signals.append((uuid, spid, signal))
+        signaled.set()
+
+    monkeypatch.setattr(client, "follow_operation_events", stream)
+    monkeypatch.setattr(client, "operation_subprocess_kill", signal)
+    operation = AsyncOperation(client, "op-1", shutdown_timeout=HANG_GUARD)
+    subscriber = operation.events()
+    assert await asyncio.wait_for(anext(subscriber), HANG_GUARD) == spawn
+
+    graceful = asyncio.create_task(operation.shutdown())
+    try:
+        await asyncio.wait_for(signaled.wait(), HANG_GUARD)
+        outcomes = await asyncio.wait_for(
+            asyncio.gather(operation.kill(), graceful, return_exceptions=True),
+            HANG_GUARD,
+        )
+    finally:
+        await operation.kill()
+        await asyncio.gather(graceful, return_exceptions=True)
+
+    expected = None if isinstance(failure, ConflictError) else failure
+    assert all(outcome is expected for outcome in outcomes)
+    async with operation:
+        with pytest.raises(RuntimeError, match=CLOSED):
+            await anext(subscriber)
+        with pytest.raises(RuntimeError, match=CLOSED):
+            await anext(operation.events(timeout=0))
+    await operation.shutdown()
+    assert [call.args for call in client.calls_for("cancel_operation")] == [("op-1",)]
+    assert signals == [("op-1", 1, "SIGTERM")]
+
+
+@pytest.mark.parametrize("failure", [None, ServerError(503, "unavailable")], ids=["202", "503"])
+def test_sync_kill_rejects_writes_and_stops_admitting_file_batch(monkeypatch, failure):
+    client = ContreeClient()
+    client.mock("cancel_operation", error=failure)
+    client.mock("operation_subprocess_stdin", None)
+    applying = threading.Event()
+    release = threading.Event()
+
+    applied = []
+
+    def apply(uuid, file_uuid, path, *, replace):
+        applied.append((uuid, file_uuid, path, replace))
+        applying.set()
+        assert release.wait(HANG_GUARD)
+
+    monkeypatch.setattr(client, "apply_instance_file", apply)
+    operation = Operation(client, "op-1")
+    operation.send_stdin(b"before")
+    files = {"/first": FileSpec(uuid="file-1"), "/second": FileSpec(uuid="file-2")}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        batch = pool.submit(operation.apply_files, files)
+        try:
+            assert applying.wait(HANG_GUARD)
+            assert pool.submit(operation.kill).exception(timeout=HANG_GUARD) is failure
+            with pytest.raises(RuntimeError, match=CLOSED):
+                operation.send_stdin(b"after")
+            with pytest.raises(RuntimeError, match=CLOSED):
+                operation.apply_files({"relative": FileSpec(uuid="file-3")})
+        finally:
+            release.set()
+        with pytest.raises(RuntimeError, match=CLOSED):
+            batch.result(timeout=HANG_GUARD)
+
+    assert len(client.calls_for("operation_subprocess_stdin")) == 1
+    assert applied == [("op-1", "file-1", "/first", True)]
+
+
+@pytest.mark.parametrize("failure", [None, ServerError(503, "unavailable")], ids=["202", "503"])
+async def test_async_kill_rejects_writes_and_stops_admitting_file_batch(monkeypatch, failure):
+    client = ContreeAsyncClient()
+    client.mock("cancel_operation", error=failure)
+    client.mock("operation_subprocess_stdin", None)
+    applying = asyncio.Event()
+    release = asyncio.Event()
+
+    applied = []
+
+    async def apply(uuid, file_uuid, path, *, replace):
+        applied.append((uuid, file_uuid, path, replace))
+        applying.set()
+        await release.wait()
+
+    monkeypatch.setattr(client, "apply_instance_file", apply)
+    operation = AsyncOperation(client, "op-1")
+    await operation.send_stdin(b"before")
+    files = {"/first": FileSpec(uuid="file-1"), "/second": FileSpec(uuid="file-2")}
+    batch = asyncio.create_task(operation.apply_files(files))
+    try:
+        await asyncio.wait_for(applying.wait(), HANG_GUARD)
+        if failure is None:
+            await asyncio.wait_for(operation.kill(), HANG_GUARD)
+        else:
+            with pytest.raises(ServerError) as error:
+                await asyncio.wait_for(operation.kill(), HANG_GUARD)
+            assert error.value is failure
+        with pytest.raises(RuntimeError, match=CLOSED):
+            await operation.send_stdin(b"after")
+        with pytest.raises(RuntimeError, match=CLOSED):
+            await operation.apply_files({"relative": FileSpec(uuid="file-3")})
+    finally:
+        release.set()
+        (outcome,) = await asyncio.wait_for(asyncio.gather(batch, return_exceptions=True), HANG_GUARD)
+
+    assert type(outcome) is RuntimeError
+    assert str(outcome) == CLOSED
+    assert len(client.calls_for("operation_subprocess_stdin")) == 1
+    assert applied == [("op-1", "file-1", "/first", True)]
 
 
 async def test_async_kill_closes_when_cancellation_fails_with_eager_task_factory():

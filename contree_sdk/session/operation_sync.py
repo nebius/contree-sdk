@@ -168,13 +168,21 @@ class Operation(OperationContract):  # noqa: PLR0904 - Lifecycle helpers share t
 
     def apply_files(self, files: Mapping[str, FileSpec]) -> None:
         """Apply already-uploaded files to this running VM."""
+        with self.changed:
+            self.check_open()
         # Until CONTREE-236 aligns placement, apply prepared regular files one at a time.
         # Live placement cannot honor FileSpec ownership or mode overrides.
         for path, file_uuid in validate_live_files(files).items():
+            with self.changed:
+                self.check_open()
             self.client.apply_instance_file(self.uuid, file_uuid, path, replace=True)
 
     def send_stdin(self, data: str | bytes, *, spid: int = 1, close: bool = True) -> None:
+        with self.changed:
+            self.check_open()
         value, encoding = encode_stdin_chunk(data)
+        with self.changed:
+            self.check_open()
         self.client.operation_subprocess_stdin(self.uuid, spid, value, encoding=encoding, close=close)
 
     def _process_ended(self, spid: int) -> bool:
@@ -518,11 +526,12 @@ class Operation(OperationContract):  # noqa: PLR0904 - Lifecycle helpers share t
         """Request immediate cancellation and permanently close this handle."""
         self.finish_cancellation(close=True)
 
-    def finish_cancellation(self, *, close: bool = False, fallback: bool = False) -> bool:
+    def finish_cancellation(self, *, close: bool = False, fallback: bool = False, join_closed: bool = False) -> bool:
         with self.changed:
-            if self.closed:
-                return True
             attempt = self.finish_attempt
+            # Only shutdown already in progress shares the retained attempt after closure.
+            if self.closed and not join_closed:
+                return True
             request = self.cancel_attempt
             if attempt is None and request is None and not (close or fallback):
                 return False
@@ -555,7 +564,9 @@ class Operation(OperationContract):  # noqa: PLR0904 - Lifecycle helpers share t
                 self.end_delivery()
                 if isinstance(error, ConflictError):
                     error = None
-            self.cancel_attempt = self.finish_attempt = None
+            else:
+                self.finish_attempt = None
+            self.cancel_attempt = None
             if error is None:
                 attempt.set_result(None)
             else:
@@ -581,7 +592,7 @@ class Operation(OperationContract):  # noqa: PLR0904 - Lifecycle helpers share t
                     self.signal(DEFAULT_SHUTDOWN_SIGNAL)
                     self.terminal_event.wait(timeout=self.shutdown_timeout)
             finally:
-                self.finish_cancellation(fallback=not self.terminal or self.stream_error is not None)
+                self.finish_cancellation(fallback=not self.terminal or self.stream_error is not None, join_closed=True)
         finally:
             if self.consumer_thread is not None and not self.terminal:
                 self.terminal_event.wait(timeout=self.shutdown_timeout)

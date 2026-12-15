@@ -153,7 +153,7 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - Lifecycle helpe
                     )
                 except asyncio.TimeoutError:
                     self.check_open()
-                    raise TimeoutError(f"operation {self.uuid} events did not complete in time") from None
+                    raise
                 self.check_open()
                 if cursor == len(self.history):
                     if self.stream_error is not None:
@@ -173,12 +173,15 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - Lifecycle helpe
 
     async def apply_files(self, files: Mapping[str, FileSpec]) -> None:
         """Apply already-uploaded files to this running VM."""
+        self.check_open()
         # Until CONTREE-236 aligns placement, apply prepared regular files one at a time.
         # Live placement cannot honor FileSpec ownership or mode overrides.
         for path, file_uuid in validate_live_files(files).items():
+            self.check_open()
             await self.client.apply_instance_file(self.uuid, file_uuid, path, replace=True)
 
     async def send_stdin(self, data: str | bytes, *, spid: int = 1, close: bool = True) -> None:
+        self.check_open()
         value, encoding = encode_stdin_chunk(data)
         await self.client.operation_subprocess_stdin(self.uuid, spid, value, encoding=encoding, close=close)
 
@@ -569,11 +572,14 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - Lifecycle helpe
                     await await_cleanup(self.finish_cancellation(close=True))
             raise
 
-    async def finish_cancellation(self, *, close: bool = False, fallback: bool = False) -> bool:
+    async def finish_cancellation(
+        self, *, close: bool = False, fallback: bool = False, join_closed: bool = False
+    ) -> bool:
         async with self.changed:
-            if self.closed:
-                return True
             attempt = self.finish_attempt
+            # Only shutdown already in progress shares the retained attempt after closure.
+            if self.closed and not join_closed:
+                return True
             if attempt is None and self.cancel_attempt is None and not (close or fallback):
                 return False
             self.closing |= close
@@ -605,7 +611,9 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - Lifecycle helpe
                     self.closed = True
                     self.stream_error = RuntimeError(HANDLE_CLOSED)
                     self.end_delivery()
-                self.cancel_attempt = self.finish_attempt = None
+                else:
+                    self.finish_attempt = None
+                self.cancel_attempt = None
             if closing:
                 if self.consumer_task is not None and not (
                     self.reader_stop_requested or self.reader_finishing or self.observer_lock.locked()
@@ -633,7 +641,9 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - Lifecycle helpe
                     with suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(self.terminal_event.wait(), timeout=self.shutdown_timeout)
             finally:
-                await self.finish_cancellation(fallback=not self.terminal or self.stream_error is not None)
+                await self.finish_cancellation(
+                    fallback=not self.terminal or self.stream_error is not None, join_closed=True
+                )
         finally:
             if self.consumer_task is not None and not self.terminal:
                 await self.stop_reader(self.consumer_task)

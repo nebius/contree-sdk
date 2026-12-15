@@ -252,9 +252,13 @@ the failure and releases local consumers while transport cleanup continues.
 After closure, `events()` and `wait()` raise
 `RuntimeError("operation handle is closed")`, including for buffered events
 and cached results. Results you already received remain usable.
-Concurrent `kill()` calls share the request. After closure, repeated `kill()`
-calls and exit from the operation context return immediately. If the async
-caller is cancelled, `kill()` finishes the request and closes the handle
+`send_stdin()` and `apply_files()` raise the same error after closure. An
+in-flight write can settle, and a file batch stops before its next write.
+
+Concurrent `kill()` calls and a `shutdown()` already waiting for graceful
+termination share the same cancellation outcome. After closure, subsequent
+`kill()` and `shutdown()` calls and context exit return immediately. If the
+async caller is cancelled, `kill()` finishes the request and closes the handle
 before propagating cancellation.
 
 Use `cancel()` to request cancellation and continue observing the operation.
