@@ -1,7 +1,7 @@
 import asyncio
 import io
 import tarfile
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, call
 
 import pytest
 from contree_client import RetryPolicy
@@ -12,9 +12,9 @@ from contree_client.types import ContreeAsyncClient
 
 pytest.importorskip("harbor")
 
-from harbor.environments.capabilities import EnvironmentResourceCapabilities
+from harbor.environments.capabilities import EnvironmentCapabilities, EnvironmentResourceCapabilities
 from harbor.environments.factory import EnvironmentFactory
-from harbor.models.task.config import EnvironmentConfig, NetworkMode
+from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPolicy
 from harbor.models.trial.paths import TrialPaths
 from tests.unit.session.lazy_clients import LiveAsyncClient
 
@@ -94,9 +94,17 @@ async def test_harbor_factory(backend, task_resources, options, expected):
         **options,
     )
     assert isinstance(created, ConTreeEnvironment)
-    capabilities = created.capabilities.model_dump()
-    assert capabilities.pop("disable_internet") is True
-    assert not any(capabilities.values())
+    assert created.capabilities == EnvironmentCapabilities(
+        disable_internet=True,
+        dynamic_network_policy=True,
+        network_allowlist=True,
+        network_allowlist_hostnames=True,
+        network_allowlist_wildcard_hostnames=True,
+        network_allowlist_ipv4_addresses=True,
+        network_allowlist_ipv6_addresses=True,
+        network_allowlist_ipv4_cidrs=True,
+        network_allowlist_ipv6_cidrs=True,
+    )
     assert created.resource_capabilities() == EnvironmentResourceCapabilities(cpu_limit=True, memory_limit=True)
     try:
         await created.start(force_build=False)
@@ -106,11 +114,9 @@ async def test_harbor_factory(backend, task_resources, options, expected):
         await created.stop()
 
 
-@pytest.mark.parametrize(
-    ("network_mode", "network_enabled"),
-    [(NetworkMode.PUBLIC, True), (NetworkMode.NO_NETWORK, False)],
-)
-async def test_network_mode_is_forwarded_to_sdk(tmp_path, monkeypatch, network_mode, network_enabled):
+@pytest.fixture
+async def network_backend(tmp_path, monkeypatch):
+    client = Mock(spec=ContreeAsyncClient)
     session = AsyncMock(spec=AsyncLazySession)
     session.execute.return_value = InstanceResult(state=InstanceResultState(exit_code=0))
     context = MagicMock()
@@ -118,41 +124,215 @@ async def test_network_mode_is_forwarded_to_sdk(tmp_path, monkeypatch, network_m
     factory = Mock(return_value=context)
     monkeypatch.setattr("contree_sdk.harbor.environment.create_async_sandbox_session", factory)
     monkeypatch.setattr("contree_sdk.harbor.environment.async_import_image", AsyncMock(return_value="base"))
-    environment_dir = tmp_path / "environment"
-    environment_dir.mkdir()
-    task_config = EnvironmentConfig(docker_image="alpine:latest", network_mode=network_mode)
-    environment = EnvironmentFactory.create_environment_from_import_path(
-        "contree_sdk.harbor:ConTreeEnvironment",
-        environment_dir=environment_dir,
-        environment_name="test",
-        session_id=f"network-{network_mode.value}",
-        trial_paths=TrialPaths(trial_dir=tmp_path / "trial"),
-        task_env_config=task_config,
-        network_policy=task_config.resolve_baseline(),
-        contree_client=Mock(spec=ContreeAsyncClient),
-    )
-    try:
-        await environment.start(force_build=False)
-        assert factory.call_args.kwargs["network_enabled"] is network_enabled
-    finally:
-        await environment.stop(delete=True)
 
+    environments = []
 
-def test_network_allowlist_is_rejected_before_start(tmp_path):
-    task_config = EnvironmentConfig(
-        docker_image="alpine:latest",
-        network_mode=NetworkMode.ALLOWLIST,
-        allowed_hosts=["example.com"],
-    )
-    with pytest.raises(ValueError, match="network_mode='allowlist'"):
-        ConTreeEnvironment(
+    def environment(config, **kwargs):
+        env = EnvironmentFactory.create_environment_from_import_path(
+            "contree_sdk.harbor:ConTreeEnvironment",
             environment_dir=tmp_path,
             environment_name="test",
             session_id="network-allowlist",
             trial_paths=TrialPaths(trial_dir=tmp_path / "trial"),
-            task_env_config=task_config,
-            network_policy=task_config.resolve_baseline(),
+            task_env_config=config,
+            contree_client=client,
+            **kwargs,
         )
+
+        environments.append(env)
+        return env
+
+    yield environment, client, factory, session
+    for env in environments:
+        await env.stop()
+    client.delete_network_policy.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("network_mode", "network_enabled"),
+    [(NetworkMode.PUBLIC, True), (NetworkMode.NO_NETWORK, False)],
+)
+async def test_network_mode_is_forwarded_to_sdk(network_backend, network_mode, network_enabled):
+    environment, client, factory, _ = network_backend
+    config = EnvironmentConfig(docker_image="alpine:latest", network_mode=network_mode)
+    env = environment(config, network_policy=config.resolve_baseline())
+    await env.start(False)
+    assert factory.call_args.kwargs["network_enabled"] is network_enabled
+    assert factory.call_args.kwargs["network_policy"] is None
+    client.create_network_policy.assert_not_called()
+
+
+@pytest.fixture
+def allowlist_config():
+    return EnvironmentConfig(docker_image="base", network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["pypi.org"])
+
+
+@pytest.mark.parametrize("explicit", [None, NetworkPolicy()], ids=["inherit-allowlist", "explicit-public"])
+@pytest.mark.parametrize("positional", [False, True], ids=["keyword", "positional"])
+def test_direct_constructor_respects_network_policy(tmp_path, allowlist_config, explicit, positional):
+    required = (tmp_path, "test", "network-policy", TrialPaths(trial_dir=tmp_path / "trial"), allowlist_config)
+    if positional:
+        # Harbor's optional logger, resource overrides, enforcement modes, env and mounts precede the policy.
+        env = ConTreeEnvironment(*required, None, None, None, None, None, None, "auto", "auto", None, None, explicit)
+    else:
+        env = ConTreeEnvironment(*required, network_policy=explicit)
+    assert env.network_policy == (allowlist_config.resolve_baseline() if explicit is None else explicit)
+
+
+async def test_environment_allowlist_uses_effective_harbor_hosts(network_backend, allowlist_config):
+    environment, client, factory, _ = network_backend
+    effective = NetworkPolicy(
+        network_mode=NetworkMode.ALLOWLIST,
+        allowed_hosts=[
+            *allowlist_config.resolve_baseline().allowed_hosts,
+            "*.example.org",
+            "192.0.2.1",
+            "2001:db8::1",
+            "192.0.2.0/24",
+            "2001:db8::/64",
+        ],
+    )
+    client.create_network_policy.return_value.uuid = "00000000-0000-4000-8000-000000000001"
+    env = environment(allowlist_config, network_policy=effective)
+    await env.start(False)
+    rules = client.create_network_policy.await_args.kwargs
+    for key, field, hosts in [
+        ("domains", "domain", ["pypi.org", "**.*.example.org"]),
+        ("cidrs", "cidr", ["192.0.2.1/32", "2001:db8::1/128", "192.0.2.0/24", "2001:db8::/64"]),
+    ]:
+        assert [rule.to_dict() for rule in rules[key]] == [
+            {field: host, "proto": proto} for host in sorted(hosts) for proto in ("tcp", "udp")
+        ]
+    assert factory.call_args.kwargs["network_policy"] == client.create_network_policy.return_value.uuid
+    assert factory.call_args.kwargs["network_enabled"] is True
+
+
+async def test_empty_baseline_switches_to_agent_and_back(network_backend):
+    environment, client, factory, session = network_backend
+    config = EnvironmentConfig(docker_image="base", network_mode=NetworkMode.ALLOWLIST, allowed_hosts=[])
+    baseline = config.resolve_baseline()
+    env = environment(config)
+    agent = NetworkPolicy(network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["api.example.org"])
+    uuid = "00000000-0000-4000-8000-000000000002"
+    client.create_network_policy.return_value.uuid = uuid
+    await env.start(False)
+    assert factory.call_args.kwargs["network_enabled"] is False
+    client.create_network_policy.assert_not_called()
+    session.network_enabled, session.network_policy_uuids = False, ()
+    session.reset_mock()
+    await env.set_network_policy(agent)
+    assert session.method_calls == [call.change_network_policy(uuid), call.change_network_enabled(True)]
+    session.network_enabled, session.network_policy_uuids = True, (uuid,)
+    await env.set_network_policy(agent)
+    client.create_network_policy.assert_awaited_once()
+    await env.set_network_policy(baseline)
+    session.change_network_enabled.assert_awaited_with(False)
+    session.change_network_policy.assert_awaited_once_with(uuid)
+    assert env.network_policy == baseline
+
+
+async def test_allowlist_is_reused_within_one_start(network_backend, allowlist_config):
+    environment, client, _, session = network_backend
+    env = environment(allowlist_config)
+    uuid = "00000000-0000-4000-8000-000000000001"
+    client.create_network_policy.return_value.uuid = uuid
+    await env.start(False)
+    session.network_enabled, session.network_policy_uuids = True, (uuid,)
+    await env.set_network_policy(NetworkPolicy())
+    session.network_policy_uuids = ()
+    await env.set_network_policy(
+        NetworkPolicy(network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["PYPI.ORG.", "pypi.org"])
+    )
+    client.create_network_policy.assert_awaited_once()
+    assert session.change_network_policy.await_args_list == [call(None), call(uuid)]
+    await env.stop()
+    await env.start(False)
+    assert client.create_network_policy.await_count == 2
+
+
+async def test_runtime_policy_uses_harbor_host_validation(network_backend):
+    environment, client, _, session = network_backend
+    env = environment(EnvironmentConfig(docker_image="base"))
+    await env.start(False)
+    invalid = NetworkPolicy(network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["**.example.org"])
+    with pytest.raises(ValueError, match="wildcard"):
+        await env.set_network_policy(invalid)
+    client.create_network_policy.assert_not_called()
+    session.change_network_policy.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["create", "snapshot"])
+async def test_failed_agent_policy_switch_closes_environment(network_backend, failure):
+    environment, client, _, session = network_backend
+    env = environment(EnvironmentConfig(docker_image="base"))
+    baseline = env.network_policy
+    agent = NetworkPolicy(network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["api.example.org"])
+    await env.start(False)
+    session.network_enabled, session.network_policy_uuids = True, ()
+    client.create_network_policy.return_value.uuid = "00000000-0000-4000-8000-000000000002"
+    if failure == "create":
+        client.create_network_policy.side_effect = OSError("create failed")
+    else:
+        session.change_network_policy.side_effect = OSError("snapshot failed")
+    with pytest.raises(OSError, match=f"{failure} failed"):
+        await env.set_network_policy(agent)
+    assert env.network_policy == baseline
+    with pytest.raises(RuntimeError, match="not running"):
+        await env.exec("true")
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_failed_baseline_restore_closes_agent_vm(network_backend, tmp_path, cleanup_fails):
+    environment, client, factory, session = network_backend
+    baseline = NetworkPolicy(network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["pypi.org"])
+    uuid = "00000000-0000-4000-8000-000000000001"
+    client.create_network_policy.return_value.uuid = uuid
+    env = environment(EnvironmentConfig(docker_image="base"), network_policy=baseline)
+    await env.start(False)
+    session.network_enabled, session.network_policy_uuids = True, (uuid,)
+    await env.set_network_policy(NetworkPolicy())
+    session.network_policy_uuids = ()
+
+    # SDK lookup can fail before the snapshot, leaving the agent VM running with public networking.
+    session.change_network_policy.side_effect = LookupError("policy lookup failed")
+    exit_session = factory.return_value.__aexit__
+    if cleanup_fails:
+        exit_session.side_effect = OSError("cleanup failed")
+    with pytest.raises(LookupError, match="policy lookup failed"):
+        await env.set_network_policy(baseline)
+    session.change_network_policy.assert_awaited_with(uuid)
+    exit_session.assert_awaited_once()
+    assert exit_session.await_args.args[-2] is session.change_network_policy.side_effect
+    session.reset_mock()
+    with pytest.raises(RuntimeError, match="not running"):
+        await env.exec("true")
+    with pytest.raises(RuntimeError, match="not running"):
+        await env.download_file("/log", tmp_path / "log")
+    assert not session.method_calls
+
+
+async def test_failed_config_write_blocks_execution_with_unconfirmed_policy(network_backend):
+    environment, client, _, session = network_backend
+    env = environment(EnvironmentConfig(docker_image="base"))
+    baseline = env.network_policy
+    agent = NetworkPolicy(network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["pypi.org"])
+    uuid = "00000000-0000-4000-8000-000000000002"
+    client.create_network_policy.return_value.uuid = uuid
+
+    async def fail_after_selecting(selected):
+        session.network_policy_uuids = (selected,)
+        raise OSError("history write failed")
+
+    await env.start(False)
+    session.network_enabled, session.network_policy_uuids = True, ()
+    session.change_network_policy.side_effect = fail_after_selecting
+    with pytest.raises(OSError, match="history write failed"):
+        await env.set_network_policy(agent)
+    assert env.network_policy == baseline
+    session.execute.reset_mock()
+    with pytest.raises(RuntimeError, match="not running"):
+        await env.exec("true")
+    session.execute.assert_not_awaited()
 
 
 @pytest.mark.parametrize("resource", ["cpu", "memory"])
