@@ -286,9 +286,8 @@ Concurrent builds retain separate continuations in the same tree.
 The `store=` argument supplies one Store for build history, uploaded files,
 and URL-download metadata. Tree kinds separate these records.
 
-The helpers use `$XDG_CACHE_HOME/contree/images.sqlite3` by default, with
-`~/.cache/contree/images.sqlite3` as the fallback. Import and build results share
-this database. Set `cache_dir=` to change the directory.
+The build helpers use `$XDG_CACHE_HOME/contree/images.sqlite3` by default, with
+`~/.cache/contree/images.sqlite3` as the fallback. Image imports share this database. Set `cache_dir=` to change the directory.
 Keep referenced images and uploaded files
 available on the server. `no_cache=True` disables layer reuse; it does not force
 identical file content to be uploaded again.

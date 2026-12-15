@@ -31,8 +31,8 @@ A memory Store keeps history only for that store instance. A SQLite Store keeps
 it across Python restarts. The filesystem images themselves remain on the ConTree
 server. Deleting an upload-cache tree removes its reuse records without changing session history.
 
-Sandbox history and upload reuse share a memory Store by default. The
-import and build helpers use a persistent SQLite Store by default. See
+Sandbox history and upload reuse share a memory Store by default. Image imports
+check a local SQLite Store before querying ConTree tags. Builds also use SQLite by default. See
 {doc}`manual-sandbox` for component construction and ownership.
 
 ### Bring your own storage
@@ -60,11 +60,15 @@ imported image.
 ::::{tab} Sync
 
 <!--
-name: test_shared_client_sync; fixtures: doc_api, doc_build_context, capsys
+name: test_shared_client_sync; fixtures: doc_api, doc_build_context, capsys, registry_manifest
 ```python
+from contree_client.exceptions import NotFoundError
+
 doc_api.complete()
 doc_api.download(b"Hello from a built image!\n")
 for client in (doc_api.sync, doc_api.async_client):
+    client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
+    client.mock("update_image_tag", None)
     client.mock("import_image", "operation-1")
     client.mock("resolve_image", "image-1")
 ```
@@ -115,11 +119,15 @@ assert capsys.readouterr().out == "Hello from a built image!\n\n"
 ::::{tab} Async
 
 <!--
-name: test_shared_client_async; fixtures: doc_api, doc_build_context, capsys
+name: test_shared_client_async; fixtures: doc_api, doc_build_context, capsys, registry_manifest
 ```python
+from contree_client.exceptions import NotFoundError
+
 doc_api.complete()
 doc_api.download(b"Hello from a built image!\n")
 for client in (doc_api.sync, doc_api.async_client):
+    client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
+    client.mock("update_image_tag", None)
     client.mock("import_image", "operation-1")
     client.mock("resolve_image", "image-1")
 ```

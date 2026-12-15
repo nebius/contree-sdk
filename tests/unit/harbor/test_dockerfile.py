@@ -73,7 +73,6 @@ async def test_image_source_selection(docker_environment, client, docker_image, 
             docker_image,
             client=client,
             timeout=environment.IMAGE_IMPORT_TIMEOUT_SEC,
-            cache_ttl=None,
             no_cache=force_build,
         )
         build_image.assert_not_awaited()

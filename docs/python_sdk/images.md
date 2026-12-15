@@ -5,14 +5,16 @@ icon: layer-group
 # Import a Docker image
 
 Use `sync_import_image` or `async_import_image` to import a registry image.
-Each helper waits for completion and returns an image UUID for the sandbox factory.
+By default, each helper reuses an image by its ConTree tag or imports it if
+the tag is missing. Both return an image UUID for the sandbox factory.
 
 An imported image can be the common starting point for several experiments.
 {doc}`Work with a Session <session-model>` explains how to save changes, branch
 from a checkpoint, and return to an earlier state.
 
 Configure the endpoint, token, and AI project as described in
-{ref}`sandbox-connection`. The registry must be reachable from the ConTree server.
+{ref}`sandbox-connection`. The SDK needs HTTPS access to resolve registry tags on a cache miss or refresh.
+The ConTree server needs registry access for the import.
 The example imports Alpine through a Docker Hub mirror and assigns the ConTree
 tag `alpine:latest`. Replace the registry URL with one available to your server.
 
@@ -25,12 +27,16 @@ The helpers use the same connection configuration as the sandbox factory.
 ::::{tab} Sync
 
 <!--
-name: test_import_image; fixtures: sandbox_api, capsys
+name: test_import_image; fixtures: sandbox_api, capsys, registry_manifest
 ```python
+from contree_client.exceptions import NotFoundError
+from tests.docs_fixtures import MANIFEST_DIGEST
 from tests.unit.session.factories import operation_response
 
 sandbox_api.command("Hello from an imported image!\n")
 for client in (sandbox_api.sync, sandbox_api.async_client):
+    client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
+    client.mock("update_image_tag", None)
     client.mock("import_image", "operation-1")
     client.mock("wait_operation", operation_response(result_image_uuid="image-1"))
     client.mocks["resolve_image"].clear()
@@ -58,7 +64,11 @@ main()
 name: test_import_image
 ```python
 client = sandbox_api.sync
-assert client.calls_for("import_image")[0].kwargs["tag"] == "alpine:latest"
+assert client.calls_for("import_image")[0].kwargs["tag"] == MANIFEST_DIGEST
+assert [c.args for c in client.calls_for("update_image_tag")] == [
+    ("image-1", "mirror.gcr.io/library/alpine:latest"),
+    ("image-1", "alpine:latest"),
+]
 assert client.calls_for("wait_operation")[0].args == ("operation-1",)
 assert client.calls_for("spawn_instance")[0].kwargs["image"] == "image-1"
 assert client.calls_for("operation_subprocess_create")[0].kwargs["args"] == ["Hello from an imported image!"]
@@ -71,12 +81,16 @@ assert capsys.readouterr().out == "Hello from an imported image!\n\n"
 ::::{tab} Async
 
 <!--
-name: test_import_image_async; fixtures: sandbox_api, capsys
+name: test_import_image_async; fixtures: sandbox_api, capsys, registry_manifest
 ```python
+from contree_client.exceptions import NotFoundError
+from tests.docs_fixtures import MANIFEST_DIGEST
 from tests.unit.session.factories import operation_response
 
 sandbox_api.command("Hello from an imported image!\n")
 for client in (sandbox_api.sync, sandbox_api.async_client):
+    client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
+    client.mock("update_image_tag", None)
     client.mock("import_image", "operation-1")
     client.mock("wait_operation", operation_response(result_image_uuid="image-1"))
     client.mocks["resolve_image"].clear()
@@ -104,7 +118,11 @@ asyncio.run(main())
 name: test_import_image_async
 ```python
 client = sandbox_api.async_client
-assert client.calls_for("import_image")[0].kwargs["tag"] == "alpine:latest"
+assert client.calls_for("import_image")[0].kwargs["tag"] == MANIFEST_DIGEST
+assert [c.args for c in client.calls_for("update_image_tag")] == [
+    ("image-1", "mirror.gcr.io/library/alpine:latest"),
+    ("image-1", "alpine:latest"),
+]
 assert client.calls_for("wait_operation")[0].args == ("operation-1",)
 assert client.calls_for("spawn_instance")[0].kwargs["image"] == "image-1"
 assert client.calls_for("operation_subprocess_create")[0].kwargs["args"] == ["Hello from an imported image!"]
@@ -114,7 +132,7 @@ assert capsys.readouterr().out == "Hello from an imported image!\n\n"
 
 ::::
 
-The helpers return only after a successful import. A failed import raises
+When an import is needed, the helper waits for it to finish. A failed import raises
 `FailedOperationError`. Assigning an existing ConTree tag moves it to the imported image.
 
 The import supplies a filesystem. It does not start the registry image's `CMD`
@@ -152,8 +170,7 @@ for the underlying syntax.
 String arguments also accept short names. The SDK expands `alpine` to
 `docker://docker.io/library/alpine:latest`, `alpine:3.22` to
 `docker://docker.io/library/alpine:3.22`, and `my-team/my-app:v1` to
-`docker://docker.io/my-team/my-app:v1`. A string that starts with `docker://`
-is passed through unchanged, so use the complete form shown above.
+`docker://docker.io/my-team/my-app:v1`. Full `docker://` URLs can also identify the source registry explicitly.
 
 The source tag selects the registry image to import. The helper's `tag=` argument
 assigns a separate ConTree tag to the result; these names can differ.
@@ -176,28 +193,65 @@ from its registry. See {doc}`building-images`.
 
 ## Configuration
 
-The import cache maps a registry source to its imported ConTree image UUID.
-A repeated call with the same source, requested ConTree tag, and credentials
-returns that UUID without another registry import. If `tag=` is supplied, the
-helper reapplies it to the cached image. The image itself stays on the ConTree
-server; the local cache contains only its UUID and does not retain the remote image.
+### Share imports across workers by tag
 
-Records expire after one hour by default. Pass `cache_ttl=None` to disable
-expiration. While the cached image remains available, a moved registry tag still
-returns that image until expiration or an explicit refresh with `no_cache=True`.
+By default, the SDK looks up the source tag in the client cache first, then in
+ConTree. A new worker can reuse an imported image without sharing a local disk.
+On a miss, the SDK resolves the current manifest digest over HTTPS. It reuses
+the ConTree image tagged with that digest or imports the image pinned to that
+digest. The result has both a source tag (for example
+`docker.io/library/ubuntu:noble`) and a digest tag (`sha256:…`).
+Pass `tag="base"` to give the result an additional name. Choose an alias distinct
+from source and digest tags, since assigning a tag moves it to the resulting image.
 
-Records are stored in `$XDG_CACHE_HOME/contree/images.sqlite3`, or
-`~/.cache/contree/images.sqlite3` when XDG is unset. Connections and registry
-credentials have separate cache keys. Credentials are hashed, not stored in plaintext.
-Use `cache_ttl=` to change the lifetime or `cache_dir=` to choose another directory.
+Use `no_cache=True` to skip both source-tag lookups. The SDK checks the current
+registry digest and imports only if that digest is missing in ConTree. It then
+updates the source tag and the client cache. A digest-pinned source skips the
+registry lookup. The first manifest request is anonymous. If the registry requires
+a Bearer token, the SDK sends any supplied registry credentials to the token service.
+It also passes those credentials to ConTree when importing the image.
+
+The default SQLite cache stores UUIDs for one hour in
+`$XDG_CACHE_HOME/contree/images.sqlite3` (default `~/.cache/contree/images.sqlite3`).
+On a cache hit, the SDK checks that the image is still available in ConTree.
+If it was deleted, the SDK looks up the source tag again and caches the resulting UUID.
+If the image is available but the registry tag has moved, use `no_cache=True` to refresh.
+Set `cache_ttl=0` to disable local retention, `cache_ttl=None` for no expiry,
+or `cache_dir=` to choose another directory. To avoid a local file, pass a
+`SyncStore` or `AsyncStore` through `store=`, for example:
+
+<!--
+name: test_import_memory_store; fixtures: doc_api
+```python
+doc_api.sync.mock("inspect_find_image_by_tag", "cached-ubuntu")
+```
+-->
+
+```python
+from contree_sdk import sync_import_image
+from contree_sdk.store import SyncMemoryStore
+
+with SyncMemoryStore() as store:
+    image = sync_import_image("ubuntu:noble", store=store)
+```
+
+<!--
+name: test_import_memory_store
+```python
+assert image == "cached-ubuntu"
+assert not doc_api.sync.calls_for("import_image")
+```
+-->
+
+### Connection and registry credentials
 
 For several operations, initialize a client once and pass it through `client=`.
 The client is a shared dependency for import, build, and sandbox operations.
 See the complete Sync/Async example in {ref}`shared-image-client`.
 The caller closes a supplied client. Helpers close clients they create themselves.
 
-Pass an `ImageImportRegistry` object instead of a string when the registry needs
-credentials. Pass `store=` to use your own Store for import results.
+For a private registry, pass the username and password in
+`ImageImportRegistry.credentials`. Keep the registry URL free of credentials.
 See {doc}`reference/images` for connection and retention parameters.
 
 Continue with {doc}`building-images` to build a Docker image from a Dockerfile.

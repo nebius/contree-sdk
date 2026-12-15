@@ -1,5 +1,6 @@
 """Offline API outcomes for scenarios executed directly from Markdown."""
 
+import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock
@@ -19,8 +20,13 @@ from contree_client.models import (
     StreamRepr,
 )
 from contree_client.testing import ContreeAsyncClient, ContreeClient
+from pytest_mock import MockerFixture
 
 from tests.unit.session.lazy_clients import event, subprocess_events
+
+
+MANIFEST_BODY = b'{ "schemaVersion": 2, "layers": [] }\r\n'
+MANIFEST_DIGEST = "sha256:" + hashlib.sha256(MANIFEST_BODY).hexdigest()
 
 
 class DocumentationAPI:
@@ -302,3 +308,13 @@ def stdin_api(doc_api: DocumentationAPI, monkeypatch: pytest.MonkeyPatch) -> Doc
         factory.from_profile = Mock(return_value=client)
         monkeypatch.setattr(path, factory)
     return doc_api
+
+
+@pytest.fixture
+def registry_manifest(mocker: MockerFixture) -> tuple[Mock, Mock]:
+    response = ({"docker-content-digest": MANIFEST_DIGEST}, MANIFEST_BODY)
+    sync = mocker.patch("contree_sdk.docker.registry._get", return_value=response)
+    manifest = Mock(status=200, headers=response[0], read=mocker.AsyncMock(return_value=MANIFEST_BODY))
+    asynchronous = mocker.patch("aiohttp.ClientSession.get")
+    asynchronous.return_value.__aenter__.return_value = manifest
+    return sync, asynchronous

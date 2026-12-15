@@ -150,7 +150,6 @@ class ConTreeEnvironment(BaseEnvironment):
                 docker_image,
                 client=client,
                 timeout=self.IMAGE_IMPORT_TIMEOUT_SEC,
-                cache_ttl=None,
                 no_cache=force_build,
             )
         else:
