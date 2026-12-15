@@ -255,15 +255,17 @@ and cached results. Results you already received remain usable.
 `send_stdin()` and `apply_files()` raise the same error after closure. An
 in-flight write can settle, and a file batch stops before its next write.
 
-Concurrent `kill()` calls and a `shutdown()` already waiting for graceful
-termination share the same cancellation outcome. After closure, subsequent
-`kill()` and `shutdown()` calls and context exit return immediately. If the
-async caller is cancelled, `kill()` finishes the request and closes the handle
-before propagating cancellation.
+Overlapping calls share a pending cancellation request. A `shutdown()` already
+waiting for graceful termination also receives the request outcome if `kill()`
+settles first. After closure, subsequent `kill()` and `shutdown()` calls and
+context exit return immediately. If the async caller is cancelled, `kill()`
+finishes the request and closes the handle before propagating cancellation.
 
 Use `cancel()` to request cancellation and continue observing the operation.
-Use `shutdown()` for graceful termination with a cancellation fallback.
-Graceful shutdown and ordinary context exit preserve event replay.
+`cancel()` propagates HTTP 409. Use `shutdown()` for graceful termination with a
+cancellation fallback. Graceful shutdown and ordinary context exit preserve
+event replay. Async shutdown finishes a required fallback request before
+propagating caller cancellation, including during normal context exit.
 
 ## Keep the result image
 

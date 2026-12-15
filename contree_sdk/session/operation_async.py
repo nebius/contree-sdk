@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterable, AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import suppress
-from typing import IO
+from contextvars import ContextVar
+from typing import IO, cast
 
 from contree_client.exceptions import ConflictError, TooEarlyError, UnprocessableEntityError
 from contree_client.models import TERMINAL_STATUSES, FileSpec, InstanceResult, OperationEvent, OperationResponse
@@ -29,9 +30,12 @@ from contree_sdk.session.subprocess_result import SubprocessResult
 DEFAULT_SHUTDOWN_SIGNAL = "SIGTERM"
 SUBPROCESS_READY_TIMEOUT = 30.0
 HANDLE_CLOSED = "operation handle is closed"
+CANCEL_REQUEST_OWNER: ContextVar[tuple[AsyncOperation, asyncio.Task[None]] | None] = ContextVar(
+    "cancel_request_owner", default=None
+)
 
 
-class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - Lifecycle helpers share the handle's condition.
+class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - Lifecycle and observation share the handle's state.
     """Handle to a spawned instance operation, identified by its UUID."""
 
     def __init__(
@@ -81,7 +85,6 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - Lifecycle helpe
         self.final_response: OperationResponse | None = None
         self.cancel_requested = False
         self.cancel_attempt: asyncio.Task[None] | None = None
-        self.finish_attempt: asyncio.Task[None] | None = None
         self.closing = False
         self.closed = False
         self.observer_lock = asyncio.Lock()
@@ -282,26 +285,43 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - Lifecycle helpe
         await self.client.operation_subprocess_kill(self.uuid, spid, signal=sig)
 
     async def cancel(self) -> None:
-        async with self.changed:
-            if self.closed or self.cancel_requested:
+        attempt = self.cancel_attempt
+        owner = CANCEL_REQUEST_OWNER.get()
+        if owner is not None and owner[0] is self:
+            # A cancel override can delegate to super() through a child task.
+            if attempt is owner[1] and not (attempt.done() or self.closed or self.cancel_requested):
+                await self.delete_operation()
+                self.cancel_requested = True
+            return
+        if self.closed:
+            return
+        if attempt is None:
+            if self.cancel_requested or self.closing:
                 return
-            attempt = self.cancel_attempt
-            if attempt is None:
-                if self.finish_attempt is not None and self.completion_known():
-                    return
-                attempt = self.cancel_attempt = asyncio.create_task(self.request_cancel())
-                attempt.add_done_callback(retrieve_task_exception)
+            attempt = self.start_cancel_request(self.delete_operation)
         await asyncio.shield(attempt)
 
-    async def request_cancel(self) -> None:
-        # Under an eager task factory, wait for publication before I/O.
-        async with self.changed:
-            pass
+    async def delete_operation(self) -> None:
+        await self.client.cancel_operation(self.uuid)
+
+    def start_cancel_request(self, cancel: Callable[[], Awaitable[None]]) -> asyncio.Task[None]:
+        # Publish on the event loop without waiting for the reader condition.
+        attempt = self.cancel_attempt = asyncio.create_task(self.request_cancel(cancel))
+        attempt.add_done_callback(retrieve_task_exception)
+        return attempt
+
+    async def request_cancel(self, cancel: Callable[[], Awaitable[None]]) -> None:
+        # Even an eager task must start I/O after publication.
+        await asyncio.sleep(0)
+        attempt = cast(asyncio.Task[None], asyncio.current_task())
+        token = CANCEL_REQUEST_OWNER.set((self, attempt))
         try:
-            await self.client.cancel_operation(self.uuid)
+            await cancel()
             self.cancel_requested = True
         finally:
-            if self.finish_attempt is None:
+            CANCEL_REQUEST_OWNER.reset(token)
+            # Shutdown may still be waiting for SIGTERM when kill settles.
+            if not self.closing:
                 self.cancel_attempt = None
 
     async def wait(self, *, timeout: float | None = None) -> InstanceResult:
@@ -559,96 +579,94 @@ class AsyncOperation(AsyncOperationContract):  # noqa: PLR0904 - Lifecycle helpe
     async def kill(self) -> None:
         """Request immediate cancellation and permanently close this handle.
 
-        Raises:
-            asyncio.CancelledError: The caller cancelled. The handle is closed before this propagates.
+        Close the handle before propagating caller cancellation.
 
         """
-        try:
-            await self.finish_cancellation(close=True)
-        except asyncio.CancelledError:
-            if not self.closed:
-                # Cancellation while acquiring the condition can precede publication.
-                with suppress(Exception, asyncio.CancelledError):
-                    await await_cleanup(self.finish_cancellation(close=True))
-            raise
+        if self.closed:
+            return
+        self.closing = True
+        attempt = self.cancel_attempt
+        if attempt is None and not (self.cancel_requested or self.completion_known()):
+            attempt = self.start_cancel_request(self.cancel)
+        await await_cleanup(self.close_after_cancel(attempt))
 
-    async def finish_cancellation(
-        self, *, close: bool = False, fallback: bool = False, join_closed: bool = False
-    ) -> bool:
-        async with self.changed:
-            attempt = self.finish_attempt
-            # Only shutdown already in progress shares the retained attempt after closure.
-            if self.closed and not join_closed:
-                return True
-            if attempt is None and self.cancel_attempt is None and not (close or fallback):
-                return False
-            self.closing |= close
-            if attempt is None:
-                attempt = self.finish_attempt = asyncio.create_task(self.settle_cancellation())
-        await await_cleanup(attempt)
-        return self.closed
-
-    async def settle_cancellation(self) -> None:
-        # Join requests published while this task was waiting to acquire the condition.
-        async with self.changed:
-            request = self.cancel_attempt
-            should_cancel = not self.completion_known() and not self.cancel_requested
-        conflict = None
+    async def close_after_cancel(self, attempt: asyncio.Task[None] | None) -> None:
         try:
-            if request is not None:
-                await request
-            elif should_cancel:
-                await self.cancel()
-        except ConflictError as error:
-            conflict = error
-        else:
-            if should_cancel and not self.completion_known():
-                self.cancel_requested = True
+            if attempt is not None:
+                with suppress(ConflictError):
+                    await attempt
         finally:
             async with self.changed:
-                closing = self.closing
-                if closing:
+                closed_now = not self.closed
+                if closed_now:
                     self.closed = True
                     self.stream_error = RuntimeError(HANDLE_CLOSED)
                     self.end_delivery()
-                else:
-                    self.finish_attempt = None
-                self.cancel_attempt = None
-            if closing:
-                if self.consumer_task is not None and not (
-                    self.reader_stop_requested or self.reader_finishing or self.observer_lock.locked()
-                ):
-                    self.reader_stop_requested = True
-                    self.consumer_task.cancel()
-                if self.observers and not self.observer_eof:
-                    self.observer_task = asyncio.create_task(self.notify_observers(None))
-        if conflict is not None and not closing:
-            raise conflict
+            if closed_now:
+                self.stop_killed_reader()
+
+    def stop_killed_reader(self) -> None:
+        if self.consumer_task is not None and not (
+            self.reader_stop_requested or self.reader_finishing or self.observer_lock.locked()
+        ):
+            self.reader_stop_requested = True
+            self.consumer_task.cancel()
+        if self.observers and not self.observer_eof:
+            self.observer_task = asyncio.create_task(self.notify_observers(None))
 
     async def shutdown(self) -> None:
+        if self.closed:
+            return
+        attempt = self.cancel_attempt
+        cancelled = False
         try:
-            if await self.finish_cancellation():
-                return
+            if (
+                attempt is None
+                and not (self.closing or self.terminal or self.cancel_requested)
+                and not self.completion_known()
+                and self.stream_error is None
+                and self.consumer_task is not None
+            ):
+                await self.signal(DEFAULT_SHUTDOWN_SIGNAL)
+                await self.wait_for_graceful_completion()
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            attempt = attempt if attempt is not None else self.cancel_attempt
+            if (
+                attempt is None
+                and not (self.closing or self.cancel_requested or self.completion_known())
+                and (not self.terminal or self.stream_error is not None)
+            ):
+                attempt = self.start_cancel_request(self.cancel)
             try:
-                if (
-                    self.cancel_attempt is self.finish_attempt is None
-                    and not (self.terminal or self.cancel_requested)
-                    and not self.completion_known()
-                    and self.stream_error is None
-                    and self.consumer_task is not None
-                ):
-                    await self.signal(DEFAULT_SHUTDOWN_SIGNAL)
-                    with suppress(asyncio.TimeoutError):
-                        await asyncio.wait_for(self.terminal_event.wait(), timeout=self.shutdown_timeout)
-            finally:
-                await self.finish_cancellation(
-                    fallback=not self.terminal or self.stream_error is not None, join_closed=True
-                )
+                await await_cleanup(self.finish_shutdown(attempt))
+            except (Exception, asyncio.CancelledError):
+                if not cancelled:
+                    raise
+        if self.stream_error is not None and not self.closing:
+            raise self.stream_error
+
+    async def wait_for_graceful_completion(self) -> None:
+        # Before Python 3.12, wait_for can swallow caller cancellation when completion wins the same turn.
+        waiter = asyncio.create_task(self.terminal_event.wait())
+        try:
+            await asyncio.wait((waiter,), timeout=self.shutdown_timeout)
+        finally:
+            waiter.cancel()
+
+    async def finish_shutdown(self, attempt: asyncio.Task[None] | None) -> None:
+        try:
+            if attempt is not None:
+                try:
+                    await attempt
+                except ConflictError:
+                    if not self.closing:
+                        raise
         finally:
             if self.consumer_task is not None and not self.terminal:
                 await self.stop_reader(self.consumer_task)
-        if self.stream_error is not None and not self.closed:
-            raise self.stream_error
 
     async def stop_reader(self, reader: asyncio.Task[None]) -> None:
         try:

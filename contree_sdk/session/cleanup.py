@@ -30,26 +30,22 @@ def retrieve_task_exception(task: asyncio.Task[None]) -> None:
 
 
 async def await_cleanup(cleanup: Coroutine[object, object, object] | asyncio.Task[object]) -> None:
-    """Join cleanup despite repeated caller cancellation, then propagate cancellation.
-
-    Raises:
-        asyncio.CancelledError: The caller cancelled while cleanup was running.
-
-    """
+    """Join cleanup despite repeated caller cancellation, then propagate the original cancellation."""
     task = asyncio.ensure_future(cleanup)
-    cancelled = False
+    cancellation = None
     while not task.done():
         try:
             await asyncio.shield(task)
-        except asyncio.CancelledError:  # noqa: PERF203 - handle each cancellation while joining cleanup
-            cancelled = True
+        except asyncio.CancelledError as error:  # noqa: PERF203 - handle each cancellation while joining cleanup
+            if cancellation is None:
+                cancellation = error
         except Exception:
             # Retrieve the error below, after deciding which error takes priority.
             break
-    if cancelled:
+    if cancellation is not None:
         with suppress(Exception, asyncio.CancelledError):
             task.result()
-        raise asyncio.CancelledError
+        raise cancellation
     task.result()
 
 

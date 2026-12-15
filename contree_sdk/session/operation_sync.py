@@ -11,7 +11,7 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future
 from contextlib import suppress
 from typing import IO
@@ -81,7 +81,7 @@ class Operation(OperationContract):  # noqa: PLR0904 - Lifecycle helpers share t
         self.final_response: OperationResponse | None = None
         self.cancel_requested = False
         self.cancel_attempt: Future[None] | None = None
-        self.finish_attempt: Future[None] | None = None
+        self.cancel_owner: int | None = None
         self.closing = False
         self.closed = False
         self.observer_lock = threading.Lock()
@@ -265,31 +265,51 @@ class Operation(OperationContract):  # noqa: PLR0904 - Lifecycle helpers share t
         self.client.operation_subprocess_kill(self.uuid, spid, signal=sig)
 
     def cancel(self) -> None:
+        if self.cancel_owner == threading.get_ident():
+            # A cancel override can delegate to super() from the request owner.
+            if not self.cancel_requested:
+                self.delete_operation()
+                with self.changed:
+                    self.cancel_requested = True
+            return
         with self.changed:
-            if self.closed or self.cancel_requested:
+            if self.closed:
                 return
             attempt = self.cancel_attempt
             owner = attempt is None
             if attempt is None:
-                if self.finish_attempt is not None and self.completion_known():
+                if self.cancel_requested or self.closing:
                     return
-                attempt = self.cancel_attempt = Future()
-        if not owner:
-            attempt.result()
-            return
+                attempt = self.reserve_cancel_request()
+        if owner:
+            self.request_cancel(attempt, self.delete_operation)
+        attempt.result()
+
+    def delete_operation(self) -> None:
+        self.client.cancel_operation(self.uuid)
+
+    def reserve_cancel_request(self) -> Future[None]:
+        # The caller holds the condition until the request is reserved.
+        self.cancel_owner = threading.get_ident()
+        self.cancel_attempt = Future()
+        return self.cancel_attempt
+
+    def request_cancel(self, attempt: Future[None], cancel: Callable[[], None]) -> None:
+        error = None
         try:
-            self.client.cancel_operation(self.uuid)
-        except BaseException as error:
-            attempt.set_exception(error)
-            raise
-        else:
-            with self.changed:
+            cancel()
+        except BaseException as failure:
+            error = failure
+        with self.changed:
+            self.cancel_owner = None
+            if error is None:
                 self.cancel_requested = True
-            attempt.set_result(None)
-        finally:
-            with self.changed:
-                if self.finish_attempt is None and self.cancel_attempt is attempt:
-                    self.cancel_attempt = None
+                attempt.set_result(None)
+            else:
+                attempt.set_exception(error)
+            # Shutdown may still be waiting for SIGTERM when kill settles.
+            if not self.closing:
+                self.cancel_attempt = None
 
     def wait(self, *, timeout: float | None = None) -> InstanceResult:
         try:
@@ -524,80 +544,74 @@ class Operation(OperationContract):  # noqa: PLR0904 - Lifecycle helpers share t
 
     def kill(self) -> None:
         """Request immediate cancellation and permanently close this handle."""
-        self.finish_cancellation(close=True)
-
-    def finish_cancellation(self, *, close: bool = False, fallback: bool = False, join_closed: bool = False) -> bool:
         with self.changed:
-            attempt = self.finish_attempt
-            # Only shutdown already in progress shares the retained attempt after closure.
-            if self.closed and not join_closed:
-                return True
-            request = self.cancel_attempt
-            if attempt is None and request is None and not (close or fallback):
-                return False
-            self.closing |= close
-            owner = attempt is None
-            if attempt is None:
-                attempt = self.finish_attempt = Future()
-            should_cancel = not self.completion_known() and not self.cancel_requested
-
-        if owner:
-            self.settle_cancellation(attempt, request, should_cancel=should_cancel)
-        attempt.result()
-        return self.closed
-
-    def settle_cancellation(self, attempt: Future[None], request: Future[None] | None, *, should_cancel: bool) -> None:
-        error = None
+            if self.closed:
+                return
+            self.closing = True
+            attempt = self.cancel_attempt
+            owner = attempt is None and not (self.cancel_requested or self.completion_known())
+            if owner:
+                attempt = self.reserve_cancel_request()
         try:
-            if request is not None:
-                request.result()
-            elif should_cancel:
-                self.cancel()
-        except BaseException as failure:
-            error = failure
-        with self.changed:
-            if error is None and should_cancel and not self.completion_known():
-                self.cancel_requested = True
-            if self.closing:
-                self.closed = True
-                self.stream_error = RuntimeError(HANDLE_CLOSED)
-                self.end_delivery()
-                if isinstance(error, ConflictError):
-                    error = None
-            else:
-                self.finish_attempt = None
-            self.cancel_attempt = None
-            if error is None:
-                attempt.set_result(None)
-            else:
-                attempt.set_exception(error)
-        if self.closed and self.observers and not self.observer_eof:
-            threading.Thread(target=self.notify_observers, args=(None,), daemon=True).start()
+            if attempt is not None:
+                if owner:
+                    self.request_cancel(attempt, self.cancel)
+                with suppress(ConflictError):
+                    attempt.result()
+        finally:
+            with self.changed:
+                closed_now = not self.closed
+                if closed_now:
+                    self.closed = True
+                    self.stream_error = RuntimeError(HANDLE_CLOSED)
+                    self.end_delivery()
+            if closed_now and self.observers and not self.observer_eof:
+                threading.Thread(target=self.notify_observers, args=(None,), daemon=True).start()
 
     def shutdown(self) -> None:
-        try:
-            if self.finish_cancellation():
+        with self.changed:
+            if self.closed:
                 return
-            with self.changed:
-                signal = (
-                    self.cancel_attempt is self.finish_attempt is None
-                    and not self.terminal
-                    and not self.cancel_requested
-                    and not self.completion_known()
-                    and self.stream_error is None
-                    and self.consumer_thread is not None
-                )
+            attempt = self.cancel_attempt
+            signal = (
+                attempt is None
+                and not (self.closing or self.terminal or self.cancel_requested)
+                and not self.completion_known()
+                and self.stream_error is None
+                and self.consumer_thread is not None
+            )
+        try:
             try:
                 if signal:
                     self.signal(DEFAULT_SHUTDOWN_SIGNAL)
                     self.terminal_event.wait(timeout=self.shutdown_timeout)
             finally:
-                self.finish_cancellation(fallback=not self.terminal or self.stream_error is not None, join_closed=True)
+                self.cancel_after_grace(attempt)
         finally:
             if self.consumer_thread is not None and not self.terminal:
                 self.terminal_event.wait(timeout=self.shutdown_timeout)
-        if self.stream_error is not None and not self.closed:
+        if self.stream_error is not None and not self.closing:
             raise self.stream_error
+
+    def cancel_after_grace(self, attempt: Future[None] | None) -> None:
+        with self.changed:
+            attempt = attempt if attempt is not None else self.cancel_attempt
+            owner = (
+                attempt is None
+                and not (self.closing or self.cancel_requested or self.completion_known())
+                and (not self.terminal or self.stream_error is not None)
+            )
+            if owner:
+                attempt = self.reserve_cancel_request()
+        if attempt is not None:
+            if owner:
+                self.request_cancel(attempt, self.cancel)
+            try:
+                attempt.result()
+            except ConflictError:
+                with self.changed:
+                    if not self.closing:
+                        raise
 
 
 class SubprocessHandle(SubprocessContract):

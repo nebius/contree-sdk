@@ -596,10 +596,17 @@ async def test_async_kill_closes_when_cancellation_fails_with_eager_task_factory
     assert len(client.calls_for("cancel_operation")) == 1
 
 
-def test_sync_kill_reuses_successful_graceful_cancel_override():
+@pytest.mark.parametrize("delegate", [False, True], ids=["custom", "super"])
+def test_sync_kill_reuses_successful_graceful_cancel_override(delegate):
+    calls = []
+
     class OverriddenCancel(Operation):
         def cancel(self):
-            self.client.cancel_operation(self.uuid)
+            calls.append(self.uuid)
+            if delegate:
+                super().cancel()
+            else:
+                self.client.cancel_operation(self.uuid)
 
     client = ContreeClient()
     client.mock("cancel_operation", None)
@@ -609,13 +616,21 @@ def test_sync_kill_reuses_successful_graceful_cancel_override():
     assert operation.cancel_requested
     operation.kill()
 
+    assert calls == ["op-1"]
     assert len(client.calls_for("cancel_operation")) == 1
 
 
-async def test_async_kill_reuses_successful_graceful_cancel_override():
+@pytest.mark.parametrize("delegate", [False, True], ids=["custom", "super"])
+async def test_async_kill_reuses_successful_graceful_cancel_override(delegate):
+    calls = []
+
     class OverriddenCancel(AsyncOperation):
         async def cancel(self):
-            await self.client.cancel_operation(self.uuid)
+            calls.append(self.uuid)
+            if delegate:
+                await super().cancel()
+            else:
+                await self.client.cancel_operation(self.uuid)
 
     client = ContreeAsyncClient()
     client.mock("cancel_operation", None)
@@ -625,7 +640,53 @@ async def test_async_kill_reuses_successful_graceful_cancel_override():
     assert operation.cancel_requested
     await operation.kill()
 
+    assert calls == ["op-1"]
     assert len(client.calls_for("cancel_operation")) == 1
+
+
+@pytest.mark.parametrize("method", ["cancel", "kill", "shutdown"])
+async def test_async_cancel_override_delegates_through_child_task(method):
+    class ChildTaskCancel(AsyncOperation):
+        async def cancel(self):
+            await asyncio.wait_for(super().cancel(), HANG_GUARD)
+
+    client = ContreeAsyncClient()
+    client.mock("cancel_operation", None)
+    operation = ChildTaskCancel(client, "op-1")
+
+    await getattr(operation, method)()
+    assert [call.args for call in client.calls_for("cancel_operation")] == [("op-1",)]
+
+
+async def test_async_cancel_override_cannot_delegate_after_request_failure():
+    release = asyncio.Event()
+    delegates = []
+    failure = ServerError(503, "unavailable")
+
+    class DeferredCancel(AsyncOperation):
+        async def cancel(self):
+            base_cancel = super().cancel
+
+            async def delegate():
+                await release.wait()
+                await base_cancel()
+
+            delegates.append(asyncio.create_task(delegate()))
+            raise failure
+
+    client = ContreeAsyncClient()
+    client.mock("cancel_operation", None)
+    operation = DeferredCancel(client, "op-1")
+
+    try:
+        with pytest.raises(ServerError) as caught:
+            await operation.shutdown()
+        assert caught.value is failure
+    finally:
+        release.set()
+        await asyncio.gather(*delegates)
+
+    assert not client.calls_for("cancel_operation")
 
 
 @pytest.mark.parametrize("error", [OSError("transport failed"), ConflictError(409, "already settled")])
@@ -796,6 +857,188 @@ async def test_async_kill_closes_when_cancelled_during_admission(monkeypatch):
         observer.cancel()
         await asyncio.gather(observer, return_exceptions=True)
         await operation.kill()
+
+
+@pytest.mark.parametrize("signal_fails", [False, True], ids=["normal-context-exit", "failed-signal"])
+async def test_async_context_exit_finishes_delete_after_owner_cancellation(monkeypatch, signal_fails):
+    client = ContreeAsyncClient()
+    client.mock("cancel_operation", None)
+    owner_waiting = asyncio.Event()
+    release_owner = asyncio.Event()
+    stream_started = asyncio.Event()
+    release_stream = asyncio.Event()
+    signals = []
+
+    async def stream(*_args, **_kwargs):
+        stream_started.set()
+        await release_stream.wait()
+        yield event("completion")
+
+    async def signal(uuid, spid, *, signal):
+        signals.append((uuid, spid, signal))
+        if signal_fails:
+            owner_waiting.set()
+            await release_owner.wait()
+            raise APIConnectionError("signal failed")
+
+    monkeypatch.setattr(client, "follow_operation_events", stream)
+    monkeypatch.setattr(client, "operation_subprocess_kill", signal)
+    operation = AsyncOperation(client, "op-1", shutdown_timeout=0)
+
+    async def use_operation():
+        async with operation:
+            if not signal_fails:
+                owner_waiting.set()
+                await release_owner.wait()
+
+    owner = asyncio.create_task(use_operation())
+    await asyncio.wait_for(owner_waiting.wait(), HANG_GUARD)
+    await asyncio.wait_for(stream_started.wait(), HANG_GUARD)
+    # Older asyncio.wait_for implementations briefly hold the reader condition.
+    subscriber = asyncio.ensure_future(anext(operation.events(timeout=HANG_GUARD)))
+    release_owner.set()
+    asyncio.get_running_loop().call_soon(owner.cancel, "stop owner")
+    try:
+        done, _ = await asyncio.wait([owner], timeout=HANG_GUARD)
+        assert owner in done
+        with pytest.raises(asyncio.CancelledError):
+            await owner
+        assert [call.args for call in client.calls_for("cancel_operation")] == [("op-1",)]
+        assert signals == [("op-1", 1, "SIGTERM")]
+        await asyncio.wait_for(operation.shutdown(), HANG_GUARD)
+        assert len(client.calls_for("cancel_operation")) == 1
+    finally:
+        release_stream.set()
+        await asyncio.gather(subscriber, return_exceptions=True)
+        if not owner.done():
+            owner.cancel()
+            await asyncio.gather(owner, return_exceptions=True)
+
+
+async def test_async_graceful_shutdown_preserves_signal_error_after_reader_failure(monkeypatch):
+    client = ContreeAsyncClient()
+    client.mock("cancel_operation", None)
+    fail_read = asyncio.Event()
+    observer_eof = asyncio.Event()
+    observed = []
+    spawn = event("spawn", 1)
+    signal_error = OSError("SIGTERM transport failed")
+    stream_error = OSError("SSE transport failed")
+
+    async def stream(*_args, **_kwargs):
+        yield spawn
+        await fail_read.wait()
+        raise stream_error
+
+    async def signal(*_args, **_kwargs):
+        fail_read.set()
+        await asyncio.wait_for(observer_eof.wait(), HANG_GUARD)
+        raise signal_error
+
+    async def observe(item, error):
+        if item is None:
+            observed.append(error)
+            observer_eof.set()
+
+    monkeypatch.setattr(client, "operation_subprocess_kill", signal)
+    monkeypatch.setattr(client, "follow_operation_events", stream)
+    operation = AsyncOperation(client, "op-1")
+    operation.add_observer(observe)
+
+    with pytest.raises(OSError) as failure:
+        async with operation:
+            assert await asyncio.wait_for(anext(operation.events()), HANG_GUARD) == spawn
+    assert failure.value is signal_error
+    assert observed == [stream_error]
+    assert [call.args for call in client.calls_for("cancel_operation")] == [("op-1",)]
+
+
+async def test_async_context_exit_propagates_cancellation_concurrent_with_completion(monkeypatch):
+    client = ContreeAsyncClient()
+    signaled = asyncio.Event()
+    completion = event("completion")
+
+    async def signal(*_args, **_kwargs):
+        signaled.set()
+
+    async def stream(*_args, **_kwargs):
+        await signaled.wait()
+        asyncio.get_running_loop().call_soon(owner.cancel)
+        yield completion
+
+    monkeypatch.setattr(client, "operation_subprocess_kill", signal)
+    monkeypatch.setattr(client, "follow_operation_events", stream)
+    operation = AsyncOperation(client, "op-1")
+
+    async def use_operation():
+        async with operation:
+            pass
+
+    owner = asyncio.create_task(use_operation())
+    done, _ = await asyncio.wait([owner], timeout=HANG_GUARD)
+    assert owner in done
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    assert [item async for item in operation.events(timeout=HANG_GUARD)] == [completion]
+    assert not client.calls_for("cancel_operation")
+
+
+@pytest.mark.parametrize("method", ["kill", "shutdown"])
+@pytest.mark.parametrize("cancel_joiner", [False, True], ids=["request-failure", "caller-cancellation"])
+async def test_async_cleanup_joins_pending_standalone_cancel_failure(monkeypatch, method, cancel_joiner):
+    client = ContreeAsyncClient()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    joining = asyncio.Event()
+    requests = []
+    cancellation_messages = []
+    failure = ServerError(503, "unavailable")
+
+    async def cancel(uuid):
+        requests.append(uuid)
+        started.set()
+        await release.wait()
+        raise failure
+
+    monkeypatch.setattr(client, "cancel_operation", cancel)
+    operation = AsyncOperation(client, "op-1")
+
+    async def join():
+        joining.set()
+        try:
+            await getattr(operation, method)()
+        except asyncio.CancelledError as error:
+            cancellation_messages.append(error.args)
+            raise
+
+    direct = asyncio.create_task(operation.cancel())
+    await asyncio.wait_for(started.wait(), HANG_GUARD)
+    joiner = asyncio.create_task(join())
+    try:
+        await asyncio.wait_for(joining.wait(), HANG_GUARD)
+        if cancel_joiner:
+            joiner.cancel("stop joiner")
+            tick = asyncio.Event()
+            asyncio.get_running_loop().call_soon(tick.set)
+            await tick.wait()
+        assert not joiner.done()
+        release.set()
+        _, pending = await asyncio.wait([direct, joiner], timeout=HANG_GUARD)
+        assert not pending
+        assert direct.exception() is failure
+        if cancel_joiner:
+            with pytest.raises(asyncio.CancelledError):
+                await joiner
+            assert cancellation_messages == [("stop joiner",)]
+        else:
+            assert joiner.exception() is failure
+        if method == "kill":
+            with pytest.raises(RuntimeError, match=CLOSED):
+                await operation.wait()
+        assert requests == ["op-1"]
+    finally:
+        release.set()
+        await asyncio.gather(direct, joiner, return_exceptions=True)
 
 
 def test_kill_prevents_lazy_child_failure_from_signaling(monkeypatch):
