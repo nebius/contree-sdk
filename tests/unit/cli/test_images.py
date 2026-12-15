@@ -13,8 +13,6 @@ from contree_sdk.cli.commands.images import (
     LIMIT_DEFAULT,
     ImagesArgs,
     ImportArgs,
-    _derive_tag,
-    _parse_explicit_tag,
     cmd_images,
     cmd_import,
     expand_braces,
@@ -392,45 +390,6 @@ class TestNormalizeRegistryUrl:
 
 
 # ---------------------------------------------------------------------------
-# _parse_explicit_tag / _derive_tag
-# ---------------------------------------------------------------------------
-
-
-class TestParseExplicitTag:
-    def test_no_tag(self):
-        assert _parse_explicit_tag("ubuntu:latest") == ("ubuntu:latest", None)
-
-    def test_with_tag(self):
-        assert _parse_explicit_tag("ubuntu:latest?tag=myubuntu:test") == (
-            "ubuntu:latest",
-            "myubuntu:test",
-        )
-
-    def test_docker_scheme_with_tag(self):
-        assert _parse_explicit_tag("docker://docker.io/ubuntu:latest?tag=custom:v1") == (
-            "docker://docker.io/ubuntu:latest",
-            "custom:v1",
-        )
-
-
-class TestDeriveTag:
-    def test_bare_name(self):
-        assert _derive_tag("ubuntu:latest") == "ubuntu:latest"
-
-    def test_dockerhub(self):
-        assert _derive_tag("docker.io/ubuntu:latest") == "ubuntu:latest"
-
-    def test_dockerhub_with_scheme(self):
-        assert _derive_tag("docker://docker.io/ubuntu:latest") == "ubuntu:latest"
-
-    def test_ghcr(self):
-        assert _derive_tag("ghcr.io/ubuntu/ubuntu:latest") == "ubuntu/ubuntu:latest"
-
-    def test_user_slash_image(self):
-        assert _derive_tag("myuser/myimage:v1") == "myuser/myimage:v1"
-
-
-# ---------------------------------------------------------------------------
 # cmd_import
 # ---------------------------------------------------------------------------
 
@@ -449,7 +408,31 @@ def _run_import(tc: ContreeTestClient, refs: list[str], *, formatter=None, **kwa
         return ctx.run(cmd_import, args)
 
 
+DIGEST = "sha256:" + "a" * 64
+
+
 class TestCmdImport:
+    @pytest.mark.parametrize(
+        ("ref", "tag"),
+        [
+            ("alpine", "alpine"),
+            ("ubuntu:latest", "ubuntu:latest"),
+            ("ubuntu:latest?tag=myubuntu:test", "myubuntu:test"),
+            ("docker://docker.io/ubuntu:latest?tag=custom:v1", "custom:v1"),
+            ("docker.io/ubuntu:latest", "ubuntu:latest"),
+            ("docker://docker.io/library/ubuntu:latest", "ubuntu:latest"),
+            ("ghcr.io/ubuntu/ubuntu:latest", "ubuntu/ubuntu:latest"),
+            ("myuser/myimage:v1", "myuser/myimage:v1"),
+        ],
+    )
+    def test_import_tag(self, contree_client, ref, tag):
+        contree_client.mock("import_image", "op-1")
+        contree_client.mock("get_operation_status", _op_response("op-1", "SUCCESS"))
+        _run_import(contree_client, [ref])
+        [call] = contree_client.calls_for("import_image")
+        assert call.kwargs["tag"] == tag
+        assert "?tag=" not in call.args[0].url
+
     def test_import_survives_temporary_status_failure(self, contree_client):
         contree_client.mock("import_image", "op-1")
         contree_client.mock("get_operation_status", error=APIConnectionError("offline"))
@@ -471,17 +454,25 @@ class TestCmdImport:
         out = capsys.readouterr().out
         assert "op-1" in out
 
-    def test_normalized_url_in_request(self, contree_client):
+    @pytest.mark.parametrize(
+        ("ref", "url", "tag"),
+        [
+            ("ubuntu:latest", "docker://docker.io/library/ubuntu:latest", "ubuntu:latest"),
+            (f"team/app@{DIGEST}", f"docker://docker.io/team/app@{DIGEST}", f"team/app-{DIGEST}"),
+            (f"team/app@{DIGEST}?tag=custom:v1", f"docker://docker.io/team/app@{DIGEST}", "custom:v1"),
+        ],
+    )
+    def test_normalized_url_in_request(self, contree_client, ref, url, tag):
         contree_client.mock("import_image", "op-1")
         contree_client.mock("get_operation_status", _op_response("op-1", "SUCCESS"))
 
-        _run_import(contree_client, ["ubuntu:latest"])
+        _run_import(contree_client, [ref])
 
         call = contree_client.calls_for("import_image")[0]
         registry = call.args[0]
-        assert registry.url == "docker://docker.io/library/ubuntu:latest"
+        assert registry.url == url
         assert registry.credentials is ...
-        assert call.kwargs["tag"] == "ubuntu:latest"
+        assert call.kwargs["tag"] == tag
         assert call.kwargs["timeout"] is ...
 
     def test_timeout_included_in_request(self, contree_client):

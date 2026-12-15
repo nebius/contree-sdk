@@ -23,6 +23,7 @@ from contree_sdk.cli import CLIENT, FORMATTER, ArgumentsProtocol, SetupResult
 from contree_sdk.cli.client import DEFAULT_RETRY
 from contree_sdk.cli.types import FLAGS, ArgumentsFormatter, parse_interval, positive_int
 from contree_sdk.docker.kw_from import normalize_registry_url
+from contree_sdk.images import split_import_reference
 
 
 logger = logging.getLogger(__name__)
@@ -246,32 +247,6 @@ def cmd_images(args: ImagesArgs) -> None:
         )
 
 
-def _parse_explicit_tag(ref: str) -> tuple[str, str | None]:
-    """Split ``ref?tag=VALUE`` into ``(ref, VALUE)`` or ``(ref, None)``."""
-    if "?tag=" in ref:
-        base, tag = ref.split("?tag=", 1)
-        return base, tag
-    return ref, None
-
-
-def _derive_tag(ref: str) -> str:
-    """Decanonize: strip scheme and registry host, keep namespace + image.
-
-    ``docker://docker.io/library/ubuntu:latest`` → ``ubuntu:latest``
-    ``docker://docker.io/nimlang/nim:latest`` → ``nimlang/nim:latest``
-    ``docker://ghcr.io/owner/image:tag`` → ``owner/image:tag``
-    ``ubuntu:latest`` → ``ubuntu:latest``
-    """
-    clean = ref.removeprefix("docker://")
-    # Remove registry host (first segment if it contains a dot)
-    parts = clean.split("/", 1)
-    if len(parts) == 2 and "." in parts[0]:
-        clean = parts[1]
-    # Remove default "library/" prefix from Docker Hub
-    clean = clean.removeprefix("library/")
-    return clean
-
-
 def cmd_import(args: ImportArgs) -> int | None:
     client = CLIENT.get()
     formatter = FORMATTER.get()
@@ -293,9 +268,8 @@ def cmd_import(args: ImportArgs) -> int | None:
     imports: list[tuple[str, str]] = []  # (url, tag)
     for ref in args.refs:
         for expanded in expand_braces(ref):
-            base, explicit_tag = _parse_explicit_tag(expanded)
+            base, tag = split_import_reference(expanded)
             url = normalize_registry_url(base)
-            tag = explicit_tag if explicit_tag is not None else _derive_tag(base)
             logger.info(
                 "Starting import %s with tag %s and %s",
                 url,

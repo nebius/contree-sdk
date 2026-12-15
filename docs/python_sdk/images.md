@@ -5,7 +5,9 @@ icon: layer-group
 # Import a Docker image
 
 Use `sync_import_image` or `async_import_image` to import a registry image.
-Each helper waits for completion and returns an image UUID for the sandbox factory.
+By default, the helper reuses an existing image with the same ConTree tag.
+If it needs to import the image, it waits for completion. In either case,
+it returns an image UUID for the sandbox factory.
 
 An imported image can be the common starting point for several experiments.
 {doc}`Work with a Session <session-model>` explains how to save changes, branch
@@ -27,10 +29,12 @@ The helpers use the same connection configuration as the sandbox factory.
 <!--
 name: test_import_image; fixtures: sandbox_api, capsys
 ```python
+from contree_client.exceptions import NotFoundError
 from tests.unit.session.factories import operation_response
 
 sandbox_api.command("Hello from an imported image!\n")
 for client in (sandbox_api.sync, sandbox_api.async_client):
+    client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
     client.mock("import_image", "operation-1")
     client.mock("wait_operation", operation_response(result_image_uuid="image-1"))
     client.mocks["resolve_image"].clear()
@@ -59,6 +63,7 @@ name: test_import_image
 ```python
 client = sandbox_api.sync
 assert client.calls_for("import_image")[0].kwargs["tag"] == "alpine:latest"
+assert not client.calls_for("update_image_tag")
 assert client.calls_for("wait_operation")[0].args == ("operation-1",)
 assert client.calls_for("spawn_instance")[0].kwargs["image"] == "image-1"
 assert client.calls_for("operation_subprocess_create")[0].kwargs["args"] == ["Hello from an imported image!"]
@@ -73,10 +78,12 @@ assert capsys.readouterr().out == "Hello from an imported image!\n\n"
 <!--
 name: test_import_image_async; fixtures: sandbox_api, capsys
 ```python
+from contree_client.exceptions import NotFoundError
 from tests.unit.session.factories import operation_response
 
 sandbox_api.command("Hello from an imported image!\n")
 for client in (sandbox_api.sync, sandbox_api.async_client):
+    client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
     client.mock("import_image", "operation-1")
     client.mock("wait_operation", operation_response(result_image_uuid="image-1"))
     client.mocks["resolve_image"].clear()
@@ -105,6 +112,7 @@ name: test_import_image_async
 ```python
 client = sandbox_api.async_client
 assert client.calls_for("import_image")[0].kwargs["tag"] == "alpine:latest"
+assert not client.calls_for("update_image_tag")
 assert client.calls_for("wait_operation")[0].args == ("operation-1",)
 assert client.calls_for("spawn_instance")[0].kwargs["image"] == "image-1"
 assert client.calls_for("operation_subprocess_create")[0].kwargs["args"] == ["Hello from an imported image!"]
@@ -114,12 +122,27 @@ assert capsys.readouterr().out == "Hello from an imported image!\n\n"
 
 ::::
 
-The helpers return only after a successful import. A failed import raises
+When an import is needed, the helper waits for it to finish. A failed import raises
 `FailedOperationError`. Assigning an existing ConTree tag moves it to the imported image.
 
 The import supplies a filesystem. It does not start the registry image's `CMD`
 or `ENTRYPOINT`, and it does not apply its `WORKDIR`. Select the command and
 working directory when running the sandbox.
+
+## Choose when to import
+
+The `"missing"` and `"never"` policies look up the ConTree tag in the local cache
+first, then in ConTree if the cache has no entry.
+
+| `pull`                | When to use it                                                                                                  |
+| --------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `"missing"` (default) | Reuse the image if found. If both lookups miss, import it.                                                      |
+| `"always"`            | Import on every call and refresh the cached UUID. Use this when a registry tag such as `latest` may have moved. |
+| `"never"`             | Reuse an existing image. If both lookups miss, raise `NotFoundError`.                                           |
+
+Pass `no_cache=True` to skip all Store reads and writes for this call. With
+`"missing"` or `"never"`, the helper looks up the tag directly in ConTree.
+With `"always"`, it imports the image and leaves the cached UUID untouched.
 
 ## Write a Docker URL
 
@@ -160,6 +183,25 @@ assigns a separate ConTree tag to the result; these names can differ.
 For private registries, pass credentials through `ImageImportRegistry` as
 described under Configuration below.
 
+### Choose a ConTree tag
+
+With `tag="base"`, the helper looks up `base` when reusing an image.
+Pass the tag as a Python argument because a `?tag=` suffix stays in the source URL.
+
+If you omit `tag`, the helper derives it from the source as `contree images import`
+does. For example, `alpine` and `alpine:latest` select the same registry image
+but have different ConTree tags. Sources from different registries can also
+share a tag. For instance, `docker.io/team/app:v1` and `ghcr.io/team/app:v1`
+both use `team/app:v1`, so looking up either can return the other's UUID.
+A concurrent import can reassign that tag. Use distinct tags to keep the images
+separate.
+
+For a digest reference such as `team/app@sha256:<digest>`, the automatic
+ConTree tag is `team/app-sha256:<digest>`. The import URL keeps the `@`.
+
+Pass `tag=None` to import without a tag or cache entry. Both `"missing"` and
+`"always"` then import on every call. `"never"` raises `NotFoundError` immediately.
+
 ## Reuse the imported image
 
 Pass either of these references to `create_sandbox_session(image=...)`:
@@ -176,20 +218,44 @@ from its registry. See {doc}`building-images`.
 
 ## Configuration
 
-The import cache maps a registry source to its imported ConTree image UUID.
-A repeated call with the same source, requested ConTree tag, and credentials
-returns that UUID without another registry import. If `tag=` is supplied, the
-helper reapplies it to the cached image. The image itself stays on the ConTree
-server; the local cache contains only its UUID and does not retain the remote image.
+### Import cache
 
-Records expire after one hour by default. Pass `cache_ttl=None` to disable
-expiration. While the cached image remains available, a moved registry tag still
-returns that image until expiration or an explicit refresh with `no_cache=True`.
+The cache stores the UUID for a ConTree tag for one hour by default. If another
+worker moves the tag, a cache hit still returns the previous UUID. When the entry
+expires, the next lookup checks ConTree again.
+Set `cache_ttl` to change the lifetime or `cache_ttl=None` to keep entries indefinitely.
 
-Records are stored in `$XDG_CACHE_HOME/contree/images.sqlite3`, or
-`~/.cache/contree/images.sqlite3` when XDG is unset. Connections and registry
-credentials have separate cache keys. Credentials are hashed, not stored in plaintext.
-Use `cache_ttl=` to change the lifetime or `cache_dir=` to choose another directory.
+The default SQLite file is `$XDG_CACHE_HOME/contree/images.sqlite3`, or
+`~/.cache/contree/images.sqlite3` when XDG is unset. Set `cache_dir` to choose
+another directory. To use a different backend, pass a `SyncStore` or `AsyncStore`
+through `store=`. This example looks up an existing image and keeps the cache
+in memory for the duration of the `with` block.
+
+<!--
+name: test_import_memory_store; fixtures: sandbox_api
+```python
+sandbox_api.sync.mock("inspect_find_image_by_tag", "existing-uuid")
+```
+-->
+
+```python
+from contree_sdk import sync_import_image
+from contree_sdk.store import SyncMemoryStore
+
+with SyncMemoryStore() as store:
+    image = sync_import_image("alpine:3.21", pull="never", store=store)
+```
+
+<!--
+name: test_import_memory_store
+```python
+assert image == "existing-uuid"
+assert sandbox_api.sync.calls_for("inspect_find_image_by_tag")[0].args == ("alpine:3.21",)
+assert not sandbox_api.sync.calls_for("import_image")
+```
+-->
+
+### Connection and registry credentials
 
 For several operations, initialize a client once and pass it through `client=`.
 The client is a shared dependency for import, build, and sandbox operations.
