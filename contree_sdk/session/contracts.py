@@ -100,6 +100,10 @@ class OperationContract(ABC):
     @abstractmethod
     def cancel(self) -> None: ...
 
+    def kill(self) -> None:
+        """Request remote cancellation independently of local cleanup, if supported."""
+        raise NotImplementedError("this operation does not support kill()")
+
     @abstractmethod
     def wait(self, *, timeout: float | None = None) -> InstanceResult: ...
 
@@ -174,6 +178,10 @@ class AsyncOperationContract(ABC):
 
     @abstractmethod
     async def cancel(self) -> None: ...
+
+    async def kill(self) -> None:
+        """Request remote cancellation independently of local cleanup, if supported."""
+        raise NotImplementedError("this operation does not support kill()")
 
     @abstractmethod
     async def wait(self, *, timeout: float | None = None) -> InstanceResult: ...

@@ -3,7 +3,7 @@ import io
 from datetime import datetime, timezone
 
 import pytest
-from contree_client.exceptions import ServerError, TooEarlyError
+from contree_client.exceptions import ConflictError, ServerError, TooEarlyError
 from contree_client.models import (
     EventDataSizeCap,
     EventDataStream,
@@ -168,6 +168,27 @@ class TestSimpleMode:
         await operation.cancel()
 
         assert client.calls_for("cancel_operation")[0].args == ("op-1",)
+
+    @pytest.mark.parametrize("error", [None, ConflictError(409, "Operation already completed")])
+    async def test_kill_is_independent_of_cancel(self, client: ContreeAsyncClient, error):
+        client.mock("cancel_operation", error=error)
+        client.mock("cancel_operation", None)
+        operation = AsyncOperation(client, "op-1")
+
+        await operation.kill()
+        await operation.cancel()
+        await operation.kill()
+
+        assert [call.args for call in client.calls_for("cancel_operation")] == [("op-1",)] * 3
+        completion = make_event(1, "completion", ...)
+        client.mock("follow_operation_events", [completion])
+        assert [event async for event in operation.events(timeout=1)] == [completion]
+
+    async def test_kill_propagates_client_failure(self, client: ContreeAsyncClient):
+        client.mock("cancel_operation", error=ServerError(503, "unavailable"))
+        with pytest.raises(ServerError, match="unavailable"):
+            await AsyncOperation(client, "op-1").kill()
+        assert len(client.calls_for("cancel_operation")) == 1
 
     async def test_events_forwards_to_follow_operation_events(self, client: ContreeAsyncClient):
         events = [make_event(1, "stdout", 1), make_event(2, "completion", ...)]

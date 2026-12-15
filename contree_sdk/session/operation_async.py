@@ -249,6 +249,20 @@ class AsyncOperation(AsyncOperationContract):
                 await self.client.cancel_operation(self.uuid)
                 self.cancel_requested = True
 
+    async def kill(self) -> None:
+        """Request remote cancellation without waiting for the VM to stop.
+
+        Use this when abandoning VMs at application exit. Await the call before
+        closing the client. Each call waits for its own request, including client
+        retries. HTTP 202 means cancellation was accepted. HTTP 409 means the
+        operation already finished. Other errors propagate.
+
+        This method does not close the handle or stop event delivery. Context exit
+        can still send SIGTERM, repeat cancellation, wait for the reader, or raise.
+        """
+        with suppress(ConflictError):
+            await self.client.cancel_operation(self.uuid)
+
     async def wait(self, *, timeout: float | None = None) -> InstanceResult:
         try:
             await self._start_reader()

@@ -226,6 +226,20 @@ class Operation(OperationContract):
                 self.client.cancel_operation(self.uuid)
                 self.cancel_requested = True
 
+    def kill(self) -> None:
+        """Request remote cancellation without waiting for the VM to stop.
+
+        Use this when abandoning VMs at application exit. Call it before
+        closing the client. Each call waits for its own request, including client
+        retries. HTTP 202 means cancellation was accepted. HTTP 409 means the
+        operation already finished. Other errors propagate.
+
+        This method does not close the handle or stop event delivery. Context exit
+        can still send SIGTERM, repeat cancellation, wait for the reader, or raise.
+        """
+        with suppress(ConflictError):
+            self.client.cancel_operation(self.uuid)
+
     def wait(self, *, timeout: float | None = None) -> InstanceResult:
         try:
             self._start_reader()
