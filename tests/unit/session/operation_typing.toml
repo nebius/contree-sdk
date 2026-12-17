@@ -45,6 +45,7 @@ def use(operation: OperationContract):
     assert_type(process.wait(), InstanceResult)
     assert_type(process.pipe_to(stdout=BytesIO(), stderr=StringIO()), InstanceResult)
     assert_type(operation.pipe_stdin(["text", b"data"]), StdinResult)
+    assert_type(operation.discard(), None)
 '''
 
 [[cases]]
@@ -59,6 +60,7 @@ async def use(operation: AsyncOperationContract, chunks: AsyncIterable[str | byt
     assert_type(await process.wait(), InstanceResult)
     assert_type(await process.pipe_to(stdout=StringIO(), stderr=BytesIO()), InstanceResult)
     assert_type(await operation.pipe_stdin(chunks), StdinResult)
+    assert_type(await operation.discard(), None)
 '''
 
 [[cases]]

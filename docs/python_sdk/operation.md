@@ -463,6 +463,21 @@ cancellation. `wait()` returns the typed `InstanceResult`, including nonzero
 process exit codes. A cancelled operation raises `InterruptedError`; an operation
 failure raises `FailedOperationError`.
 
+## Cancel VMs at application exit
+
+If your application is shutting down and can abandon a VM, call
+`operation.discard()` or `await operation.discard()` while the client is still open.
+Each call requests cancellation independently, even if another caller already
+requested it. The client applies its retry policy. The method returns when
+the service accepts cancellation (HTTP 202) or reports that the operation has
+already finished (HTTP 409). Other errors propagate. A 202 response does not
+guarantee that the VM has stopped.
+
+`discard()` does not close the handle or stop the event reader. Leaving an
+operation context still runs `shutdown()`, which can wait for the reader,
+send SIGTERM, or request cancellation again. If the VM has already stopped,
+the signal can raise `ConflictError` even after `discard()` succeeded.
+
 ## Reattach to an operation by UUID
 
 Save `operation.uuid` when another process must inspect or cancel work.
