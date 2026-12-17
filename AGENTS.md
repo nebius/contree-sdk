@@ -229,7 +229,7 @@ The ABC provides an `add_observer` method that rejects observer registration by 
 
 Observers receive events and EOF/error notification. They must not consume or wait on their own operation. Observer failures must reach consumers. Cleanup must preserve the primary failure rather than replace it.
 
-The optional `kill()` method requests remote cancellation independently on each explicit call. It leaves local event delivery and cleanup to the handle. The default implementation raises `NotImplementedError` for custom operations that omit it.
+The optional `discard()` method requests remote cancellation independently on each explicit call. It leaves local event delivery and cleanup to the handle. The default implementation raises `NotImplementedError` for custom operations that omit it.
 
 ### `Operation` and `AsyncOperation`
 

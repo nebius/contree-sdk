@@ -156,24 +156,24 @@ class TestSimpleMode:
         assert client.calls_for("cancel_operation")[0].args == ("op-1",)
 
     @pytest.mark.parametrize("error", [None, ConflictError(409, "Operation already completed")])
-    def test_kill_is_independent_of_cancel(self, client: ContreeClient, error):
+    def test_discard_is_independent_of_cancel(self, client: ContreeClient, error):
         client.mock("cancel_operation", error=error)
         client.mock("cancel_operation", None)
         operation = Operation(client, "op-1")
 
-        operation.kill()
+        operation.discard()
         operation.cancel()
-        operation.kill()
+        operation.discard()
 
         assert [call.args for call in client.calls_for("cancel_operation")] == [("op-1",)] * 3
         completion = make_event(1, "completion", ...)
         client.mock("follow_operation_events", [completion])
         assert list(operation.events(timeout=1)) == [completion]
 
-    def test_kill_propagates_client_failure(self, client: ContreeClient):
+    def test_discard_propagates_client_failure(self, client: ContreeClient):
         client.mock("cancel_operation", error=ServerError(503, "unavailable"))
         with pytest.raises(ServerError, match="unavailable"):
-            Operation(client, "op-1").kill()
+            Operation(client, "op-1").discard()
         assert len(client.calls_for("cancel_operation")) == 1
 
     def test_events_forwards_to_follow_operation_events(self, client: ContreeClient):

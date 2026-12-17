@@ -226,7 +226,7 @@ class Operation(OperationContract):
                 self.client.cancel_operation(self.uuid)
                 self.cancel_requested = True
 
-    def kill(self) -> None:
+    def discard(self) -> None:
         """Request remote cancellation without waiting for the VM to stop.
 
         Use this when abandoning VMs at application exit. Call it before
