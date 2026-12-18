@@ -164,6 +164,7 @@ Minimize idle VM resource use. Snapshot policies let the SDK stop idle execution
 | `keepalive_request`           | Configure shared-VM startup with keep-alive mode or a main process. Preserve stopping and saving.                                                                          |
 | `observe`                     | Process operation events and completion notifications. Preserve bookkeeping required to drain accepted work.                                                               |
 | `inspection_source`           | Select a saved image or reserve a live operation for a filesystem request. Release the reservation on completion, close, or failure.                                       |
+| `reserve_file_source`         | Pin the selected filesystem for a file operation. For writes, admit only a ready VM and keep its reservation until application finishes.                                   |
 | `inspect`, `inspect_snapshot` | Expose current-state access or an explicitly saved, pinned image view. Preserve that distinction.                                                                          |
 
 The effective `keepalive_request` must be non-disposable and have a finite timeout longer than the snapshot allowance.
@@ -221,7 +222,7 @@ A VM with a main command assigns its process tree `spid=1`; its exit ends the VM
 | `events`                       | Return the matching iterator. Async callers consume the returned async iterator; obtaining it is not an awaited operation.                          |
 | `run`                          | Create a subprocess and return its contract; async creation is awaited.                                                                             |
 | `send_stdin`, `pipe_stdin`     | Preserve input order, acknowledgement, EOF, and process targeting.                                                                                  |
-| `apply_files`                  | Apply prepared references to the operation's filesystem under the client's application contract. Upload and application remain separate.            |
+| `apply_files`                  | Apply uploaded files to the VM. For archives, support `unpack` and optional directory `merge`. Return after application.                            |
 | `signal`, `cancel`, `shutdown` | Preserve the distinction between process control, remote cancellation, and handle shutdown. Shutdown may affect unfinished remote work.             |
 | Context entry/exit             | Manage reader and execution cleanup, including partial entry and exceptional exit.                                                                  |
 

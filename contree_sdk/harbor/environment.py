@@ -369,7 +369,7 @@ class ConTreeEnvironment(BaseEnvironment):
         await self._upload_dir(source_dir, target_dir)
 
     async def _upload_dir(self, source_dir: Path | str, target_dir: str) -> None:
-        await self._require_lazy().run("true", files={target_dir: source_dir})
+        await self._require_lazy().upload_dir(source_dir, target_dir)
 
     @staticmethod
     def _remote_path(path: str) -> PurePosixPath:

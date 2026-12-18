@@ -115,6 +115,60 @@ on both paths, so empty directories are omitted. Live placement uses mode `0644`
 and the VM runtime user; explicit non-default `UploadFileSpec` ownership or mode
 is rejected for `LazySession`.
 
+## Upload a directory
+
+Use `session.upload_dir("local-tree", "/work")` on a `LazySession`, or await
+the same call on an `AsyncLazySession`. The contents appear directly under the
+absolute guest path. The upload preserves empty directories and ordinary
+permission bits on files and directories. The SDK stores each symlink's target
+text verbatim without following the link. Existing entries outside the upload
+remain in place. The archive leaves the mode of an existing destination root as-is.
+
+The SDK host reads the source and writes a temporary tar, which it removes when
+the call finishes. The VM starts if needed. A snapshot or graceful close waits
+for the admitted upload to finish. A merge error can leave changes that have
+already been applied. Ownership and timestamps follow the guest service's
+defaults.
+
+For `/`, the SDK splits the tar using temporary files on the SDK host and applies
+all parts to the same VM. It merges archives into child directories, places
+regular files directly, and uses the guest's `chmod` and `ln` when needed to
+restore permissions or links. A failed transfer can leave earlier parts applied.
+
+Supply a `SyncFileTransfer` or `AsyncFileTransfer` as `file_transfer=` to replace
+the upload implementation. See {doc}`customization` for the contract. To apply an
+already uploaded tar below `/` without local staging, reserve a live operation
+and pass the uploaded file reference to `apply_files()` with `unpack=True, merge=True`.
+
+<!--
+name: test_apply_uploaded_archive; fixtures: sandbox_api
+```python
+sandbox_api.sync.mock("apply_instance_file", None)
+```
+-->
+
+```python
+from contree_client.models import FileSpec
+
+from contree_sdk import create_sandbox_session
+from contree_sdk.session import OperationContract
+
+with create_sandbox_session(image="tag:alpine:latest") as session:
+    with session.reserve_file_source(write=True) as operation:
+        assert isinstance(operation, OperationContract)
+        operation.apply_files({"/work": FileSpec(uuid="uploaded-file")}, unpack=True, merge=True)
+```
+
+<!--
+name: test_apply_uploaded_archive
+```python
+application = sandbox_api.sync.calls_for("apply_instance_file")[0]
+assert application.args == ("op-1", "uploaded-file", "/work")
+assert application.kwargs == {"unpack": True, "replace": True, "merge": True}
+assert not sandbox_api.sync.calls_for("ensure_file")
+```
+-->
+
 ## List directories and search files
 
 Use `list_dir()` and `grep()` directly on the session. Both return structured

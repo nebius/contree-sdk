@@ -3,31 +3,27 @@
 from __future__ import annotations
 
 import asyncio
-import copy
-import posixpath
-import tarfile
 import time
-from collections.abc import Callable, Generator
-from dataclasses import dataclass
 from typing import IO
 
 from contree_client.models import FileItem
 
+from contree_sdk.archive import (  # noqa: F401 - preserve existing Docker module imports
+    SPOOL_MAX_MEMORY,
+    ArchiveInfo,
+    ArchiveUpload,
+    StagedLink,
+    archive_parts,
+    default_archive_buffer,
+    write_subtree,
+)
 from contree_sdk.exceptions import DockerBuildError
 from contree_sdk.execution import RunRequest
 from contree_sdk.file_io import run_file_io
 from contree_sdk.session.cleanup import owned_async_operation, owned_operation
 from contree_sdk.session.contracts import AsyncOperationContract, OperationContract
 
-from .archive import (
-    ArchiveBuffer,
-    ArchiveEntry,
-    ArchiveInfo,
-    StagedArchive,
-    StagedLink,
-    rewrite_image_archive,
-    validate_archive_entries,
-)
+from .archive import StagedArchive
 from .context import AsyncBuildContext, BuildContext, PendingFile, upload_file_spec_for
 from .copy_layer import remaining
 from .kw_run import require_session, require_session_async
@@ -39,131 +35,6 @@ from .metadata import (
     run_metadata_command,
     run_metadata_command_async,
 )
-
-
-SPOOL_MAX_MEMORY = 8 * 1024 * 1024
-
-
-@dataclass(frozen=True)
-class ArchiveUpload:
-    """Borrow one seekable stream for upload while its generator remains suspended."""
-
-    content: IO[bytes]
-    path: str
-    info: ArchiveInfo
-    owner: tuple[int, int] | None
-    preserve_root: bool
-    file_entry: ArchiveEntry | None = None
-
-
-def default_archive_buffer() -> IO[bytes]:
-    return ArchiveBuffer(max_size=SPOOL_MAX_MEMORY)
-
-
-def archive_parts(
-    content: IO[bytes],
-    info: ArchiveInfo,
-    path: str,
-    owner: tuple[int, int] | None,
-    *,
-    preserve_root: bool = True,
-    buffer_factory: Callable[[], IO[bytes]] = default_archive_buffer,
-) -> Generator[ArchiveUpload | StagedLink, None, None]:
-    """Split root extraction into API-compatible uploads and deferred link operations.
-
-    Child archives use temporary local spools, closed when iteration exits.
-    Override ``BuildContext.create_archive_buffer`` or its async counterpart
-    through ``context_class`` to provide another seekable stream. See the
-    building-images guide for a replacement example. Input streams remain borrowed.
-    The async builder advances and closes root splits in worker threads.
-
-    Yields:
-        Upload streams valid until the next iteration, or deferred links.
-
-    Raises:
-        ValueError: An outgoing archive exceeds the service entry limit or contains missing content.
-
-    """
-    if path != "/":
-        validate_archive_entries(info)
-        yield ArchiveUpload(content, path, info, owner, preserve_root)
-        return
-    metadata = {entry.path: entry for entry in info.entries}
-    links: list[StagedLink] = []
-    deferred_links: set[str] = set()
-    with tarfile.open(fileobj=content, mode="r:") as source:
-        groups: dict[str, list[tarfile.TarInfo]] = {}
-        for member in source.getmembers():
-            name = posixpath.normpath(member.name)
-            if name == ".":
-                continue
-            entry = metadata[name]
-            uid, gid = owner or (entry.uid, entry.gid)
-            root = name.split("/", 1)[0]
-            if "/" not in name and member.issym():
-                links.append(StagedLink("/" + name, member.linkname, True, uid, gid))
-            elif member.islnk() and (member.linkname.split("/", 1)[0] != root or member.linkname in deferred_links):
-                deferred_links.add(name)
-                links.append(StagedLink("/" + name, "/" + member.linkname, False, uid, gid, entry.mode))
-            elif "/" not in name and member.isreg():
-                extracted = source.extractfile(member)
-                if extracted is None:
-                    raise ValueError(f"COPY archive has no content for {name}")
-                with extracted:
-                    yield ArchiveUpload(extracted, "/" + name, info, owner, preserve_root, entry)
-            else:
-                groups.setdefault(root, []).append(member)
-        add_link_parents(groups, links)
-        for root, members in groups.items():
-            with (
-                buffer_factory() as subtree,
-                buffer_factory() as prepared,
-            ):
-                write_subtree(source, subtree, members, metadata)
-                child_info = rewrite_image_archive(subtree, prepared)
-                # Docker rejects a directory merge over a symlink such as /bin during COPY into /.
-                yield from archive_parts(
-                    prepared, child_info, "/" + root, owner, preserve_root=False, buffer_factory=buffer_factory
-                )
-    yield from links
-
-
-def add_link_parents(groups: dict[str, list[tarfile.TarInfo]], links: list[StagedLink]) -> None:
-    names_by_root = {root: {posixpath.normpath(member.name) for member in members} for root, members in groups.items()}
-    for link in links:
-        parents = link.path.lstrip("/").split("/")[:-1]
-        if not parents:
-            continue
-        members = groups.setdefault(parents[0], [])
-        names = names_by_root.setdefault(parents[0], set())
-        for index in range(1, len(parents) + 1):
-            name = "/".join(parents[:index])
-            if name not in names:
-                parent = tarfile.TarInfo(name)
-                parent.type = tarfile.DIRTYPE
-                parent.mode = 0o755
-                members.insert(index - 1, parent)
-                names.add(name)
-
-
-def write_subtree(
-    source: tarfile.TarFile, output: IO[bytes], members: list[tarfile.TarInfo], metadata: dict[str, ArchiveEntry]
-) -> None:
-    with tarfile.open(fileobj=output, mode="w") as archive:
-        for member in members:
-            entry = metadata.get(posixpath.normpath(member.name))
-            restored = copy.copy(member)
-            if entry is not None:
-                restored.uid, restored.gid, restored.mode = entry.uid, entry.gid, entry.mode
-            if member.isreg():
-                extracted = source.extractfile(member)
-                if extracted is None:
-                    raise ValueError(f"COPY archive has no content for {member.name}")
-                with extracted:
-                    archive.addfile(restored, extracted)
-            else:
-                archive.addfile(restored)
-    output.seek(0)
 
 
 def record_upload(ctx: BuildContext | AsyncBuildContext, part: ArchiveUpload, file_uuid: str, sha256: str) -> None:

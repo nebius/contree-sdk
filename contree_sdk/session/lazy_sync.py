@@ -9,6 +9,8 @@ from contextlib import contextmanager, suppress
 from copy import deepcopy
 from functools import partial
 from math import isfinite
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Literal
 
@@ -21,7 +23,13 @@ from contree_sdk.session.base import require_str
 from contree_sdk.session.contracts import OperationContract, SubprocessContract
 from contree_sdk.session.inspection import SessionInspector
 from contree_sdk.session.lazy_state import LazyPhase, LazyState
-from contree_sdk.session.live_files import prepare_live_sources
+from contree_sdk.session.live_files import (
+    apply_archive_parts,
+    create_directory_archive,
+    directory_upload_parts,
+    prepare_live_sources,
+    validate_live_destination,
+)
 from contree_sdk.session.models import HistoryEntry
 from contree_sdk.session.networking import validate_network_enabled, validate_policy_references
 from contree_sdk.session.snapshot_policy import (
@@ -519,13 +527,14 @@ class LazySession(SyncExecutor):  # noqa: PLR0904 - public lifecycle and inspect
             self.session.file_transfer.on_progress,
         )
 
-    def _inspection_source_locked(self, timeout: float | None) -> ImageInspector | str:
+    def _inspection_source_locked(self, timeout: float | None, write: bool) -> ImageInspector | OperationContract:
         deadline = None if timeout is None else monotonic() + timeout
         while True:
             self.state.check()
             started = False
-            if self.state.phase == "cold":
-                if not self.session.pending_files():
+            can_admit = not write or not self._changing_configuration
+            if self.state.phase == "cold" and can_admit:
+                if not write and not self.session.pending_files():
                     return self.session.create_inspector(
                         require_str(self.session.image_uuid, "session has no resolved image")
                     )
@@ -537,7 +546,7 @@ class LazySession(SyncExecutor):  # noqa: PLR0904 - public lifecycle and inspect
                     raise
                 self.state.check()
                 started = True
-            if self.state.phase == "running":
+            if self.state.phase == "running" and can_admit:
                 if not started:
                     try:
                         self.state.wants_snapshot(self._snapshot_requested())
@@ -555,7 +564,7 @@ class LazySession(SyncExecutor):  # noqa: PLR0904 - public lifecycle and inspect
                         self._notify()
                         raise
                     self.state.inspecting += 1
-                    return self.operation.uuid
+                    return self.operation
             self._notify()
             remaining = None if deadline is None else deadline - monotonic()
             if remaining is not None and remaining <= 0:
@@ -577,9 +586,25 @@ class LazySession(SyncExecutor):  # noqa: PLR0904 - public lifecycle and inspect
             TimeoutError: Admission or VM startup exceeds the timeout.
 
         """  # noqa: DOC502 - the admission helper raises these exceptions
+        with self.reserve_file_source(timeout=timeout) as source:
+            yield source.uuid if isinstance(source, OperationContract) else source
+
+    @contextmanager
+    def reserve_file_source(
+        self, *, write: bool = False, timeout: float | None = None
+    ) -> Iterator[ImageInspector | OperationContract]:
+        """Hold the selected filesystem against snapshot until the caller exits.
+
+        Writes always reserve a ready VM and start one when needed. Reads can
+        use a saved image when no VM or staged inputs are present.
+
+        Yields:
+            A pinned image inspector or the borrowed operation for the live VM.
+
+        """
         try:
             with self.condition:
-                source = self._inspection_source_locked(timeout)
+                source = self._inspection_source_locked(timeout, write)
         except BaseException:
             if self.state.error is not None:
                 self.lifecycle_policy.notify(SnapshotEvent.CLOSE)
@@ -589,10 +614,14 @@ class LazySession(SyncExecutor):  # noqa: PLR0904 - public lifecycle and inspect
                 with suppress(Exception):
                     self.operation.shutdown()
             raise
+        failed = False
         try:
             yield source
+        except BaseException:
+            failed = True
+            raise
         finally:
-            if isinstance(source, str):
+            if isinstance(source, OperationContract):
                 with self.condition:
                     self.state.inspecting -= 1
                     try:
@@ -600,9 +629,33 @@ class LazySession(SyncExecutor):  # noqa: PLR0904 - public lifecycle and inspect
                             self.lifecycle_policy.notify(SnapshotEvent.INSPECTION_FINISHED)
                     except BaseException as error:
                         self.state.fail(error)
-                        raise
+                        if not write or not failed:
+                            raise
                     finally:
                         self._notify()
+
+    def upload_dir(self, source_dir: str | Path, target_dir: str) -> None:
+        """Merge a local directory's contents into an absolute guest directory.
+
+        Preserve ordinary permission bits, empty directories, and relative links
+        within the source tree. Temporary archive files live on the SDK host for
+        this call. Upload parts through the injected ``SyncFileTransfer``
+        (``file_transfer``). See Work with sandbox files in the SDK guide for
+        applying a prepared remote archive without local staging.
+
+        Raises:
+            TypeError: A custom source reservation did not provide a live operation.
+
+        """
+        validate_live_destination(target_dir)
+        with TemporaryDirectory() as temporary:
+            archive = Path(temporary) / "directory.tar"
+            info = create_directory_archive(source_dir, archive)
+            parts = directory_upload_parts(archive, info, target_dir)
+            with self.reserve_file_source(write=True) as operation:
+                if not isinstance(operation, OperationContract):
+                    raise TypeError("writing requires a live operation")
+                apply_archive_parts(operation, self.session.file_transfer, parts)
 
     def inspect_snapshot(self, *, timeout: float | None = None) -> ImageInspector:
         """Save active work and pin the resulting image for inspection.

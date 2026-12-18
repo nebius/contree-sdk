@@ -221,6 +221,40 @@ async def test_root_split_preserves_files_and_cross_tree_links(transfer_case, mo
     assert not content.closed
 
 
+def test_root_split_rejects_missing_metadata_before_next_upload():
+    content = io.BytesIO()
+    with tarfile.open(fileobj=content, mode="w") as archive:
+        archive.addfile(tarfile.TarInfo("dir/helper"))
+        archive.addfile(tarfile.TarInfo("plain"))
+    content.seek(0)
+    info = ArchiveInfo(True, (ArchiveEntry("plain", 0, 0, 0o644, False),))
+    with pytest.raises(KeyError, match="dir/helper"):
+        next(archive_parts(content, info, "/", None))
+
+
+def test_root_split_keeps_repeated_deferred_links_in_archive_order():
+    content = io.BytesIO()
+    entries = []
+    with tarfile.open(fileobj=content, mode="w") as archive:
+        for name, target in [
+            ("first", ""),
+            ("second", ""),
+            ("dir/link", "first"),
+            ("dir/earlier", "dir/link"),
+            ("dir/link", "second"),
+        ]:
+            member = tarfile.TarInfo(name)
+            if target:
+                member.type = tarfile.LNKTYPE
+                member.linkname = target
+            archive.addfile(member)
+            entries.append(ArchiveEntry(name, 0, 0, 0o644, False))
+    content.seek(0)
+    parts = archive_parts(content, ArchiveInfo(True, tuple(entries)), "/", None)
+    links = [(part.path, part.target) for part in parts if isinstance(part, StagedLink)]
+    assert links == [("/dir/link", "/first"), ("/dir/earlier", "/dir/link"), ("/dir/link", "/second")]
+
+
 async def test_async_root_split_joins_worker_before_cancelling(tmp_path, monkeypatch):
     client = LiveAsyncClient()
     client.mock("ensure_file", FileResponse(uuid="plain", sha256="a" * 64, size=4))
