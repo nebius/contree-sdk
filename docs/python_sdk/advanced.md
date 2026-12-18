@@ -62,9 +62,12 @@ imported image.
 <!--
 name: test_shared_client_sync; fixtures: doc_api, doc_build_context, capsys
 ```python
+from contree_client.exceptions import NotFoundError
+
 doc_api.complete()
 doc_api.download(b"Hello from a built image!\n")
 for client in (doc_api.sync, doc_api.async_client):
+    client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
     client.mock("import_image", "operation-1")
     client.mock("resolve_image", "image-1")
 ```
@@ -117,9 +120,12 @@ assert capsys.readouterr().out == "Hello from a built image!\n\n"
 <!--
 name: test_shared_client_async; fixtures: doc_api, doc_build_context, capsys
 ```python
+from contree_client.exceptions import NotFoundError
+
 doc_api.complete()
 doc_api.download(b"Hello from a built image!\n")
 for client in (doc_api.sync, doc_api.async_client):
+    client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
     client.mock("import_image", "operation-1")
     client.mock("resolve_image", "image-1")
 ```

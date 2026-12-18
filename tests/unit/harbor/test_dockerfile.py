@@ -73,8 +73,7 @@ async def test_image_source_selection(docker_environment, client, docker_image, 
             docker_image,
             client=client,
             timeout=environment.IMAGE_IMPORT_TIMEOUT_SEC,
-            cache_ttl=None,
-            no_cache=force_build,
+            pull="always" if force_build else "missing",
         )
         build_image.assert_not_awaited()
     assert factory.call_args.kwargs["image"] == ("built-image" if build else "imported-image")
