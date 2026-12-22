@@ -35,7 +35,8 @@ jobs:
   pytest:
     needs: build-matrix
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # Windows runners have questionable disk performance, so 15 minutes are too low for them
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 25 || 15 }}
     strategy:
       matrix:
         python-version: ${{ fromJson(needs.build-matrix.outputs.py) }}
@@ -44,6 +45,17 @@ jobs:
       PYTHONUTF8: "1"
 
     steps:
+      # Workaround for https://github.com/actions/runner-images/issues/15542
+      - name: Stop background updates
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' NoAutoUpdate 1
+          Set-MpPreference -SignatureUpdateCatchupInterval 0
+          Stop-Service UsoSvc, wuauserv -Force
+          Set-Service UsoSvc -StartupType Disabled
+          Set-Service wuauserv -StartupType Disabled
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
