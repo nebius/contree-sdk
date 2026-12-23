@@ -18,6 +18,18 @@ class CustomAsync(ContreeAsyncSession):
 '''
 
 [[cases]]
+name = "vm_swap_and_environment_overrides"
+code = '''
+def saved(session: ContreeSession, env: dict[str, str]):
+    session.run("true", swap=True, swap_ratio=0.5, env=env)
+    session.spawn("true", swap=True, swap_ratio=0.5, env={"REMOVE": None})
+
+async def async_saved(session: ContreeAsyncSession, env: dict[str, str]):
+    await session.run("true", swap=True, swap_ratio=0.5, env=env)
+    await session.spawn("true", swap=True, swap_ratio=0.5, env={"REMOVE": None})
+'''
+
+[[cases]]
 name = "sync_use"
 code = '''
 def sync_use(session_type: type[CustomSync] | None):

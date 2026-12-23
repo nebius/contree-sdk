@@ -17,7 +17,9 @@ def operation_record(uuid: str, context: OperationContext, *, endpoint: str) -> 
         raise ValueError("detached operations require a source history entry and branch")
     request = context.request
     data = {
-        field.name: getattr(request, field.name) for field in fields(request) if field.name not in {"stdin", "files"}
+        field.name: getattr(request, field.name)
+        for field in fields(request)
+        if field.name not in {"stdin", "files", "process_resources_limits"}
     }
     data["args"] = list(request.args)
     data["timeout"] = request.timeout_seconds
@@ -34,6 +36,8 @@ def operation_record(uuid: str, context: OperationContext, *, endpoint: str) -> 
         session_network_enabled=context.session_network_enabled,
         session_network_policy_uuids=context.session_network_policy_uuids,
         session_resources_limits=context.session_resources_limits,
+        session_swap=context.session_swap,
+        session_swap_ratio=context.session_swap_ratio,
         uuid=uuid,
         session_id=context.session_id,
         image_uuid=context.image_uuid,
@@ -73,10 +77,17 @@ def operation_context(record: OperationRecord) -> OperationContext:
         session_network_enabled=record.session_network_enabled,
         session_network_policy_uuids=record.session_network_policy_uuids,
         session_resources_limits=record.session_resources_limits,
+        session_swap=record.session_swap,
+        session_swap_ratio=record.session_swap_ratio,
     )
 
 
 def decode_response(record: OperationRecord) -> OperationResponse:
     if record.response is None:
         raise ValueError("operation is still pending")
-    return OperationResponse.from_dict(cast("dict[str, Any]", deepcopy(record.response)))
+    data = cast("dict[str, Any]", deepcopy(record.response))
+    # Client 0.6 allowed saved results to omit the swap byte count.
+    match data:
+        case {"kind": "instance", "metadata": {"result": {"resources": dict() as resources}}}:
+            resources.setdefault("swaps", -1)
+    return OperationResponse.from_dict(data)

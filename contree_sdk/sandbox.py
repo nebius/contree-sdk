@@ -63,7 +63,7 @@ class SandboxConfig:
     store: SyncStore | AsyncStore | None = None
     cache_ttl: float = 60
     cwd: str | None = None
-    env: dict[str, str] | None = None
+    env: Mapping[str, str | None] | None = None
     network_enabled: bool = True
     network_policy: str | Sequence[str] | None = None
     resources_limits: InstanceResourcesLimits | None = None
@@ -73,6 +73,8 @@ class SandboxConfig:
     client: Client | None = None
     client_type: type[ContreeSyncClient | ContreeAsyncClient] | None = None
     client_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)
+    swap: bool | None = None
+    swap_ratio: float | None = None
 
     def connection(self) -> ConnectionConfig:
         return ConnectionConfig(
@@ -122,6 +124,8 @@ class SandboxConfig:
             "network_enabled": self.network_enabled,
             "network_policy": self.network_policy,
             "resources_limits": self.resources_limits,
+            "swap": self.swap,
+            "swap_ratio": self.swap_ratio,
             "commit_policy": self.commit_policy,
         }
         kwargs = self.session_kwargs.copy()
@@ -448,10 +452,12 @@ def session_maker(  # noqa: PLR0913 - explicit routing of session, profile, and 
     store: SyncStore | AsyncStore | None = None,
     cache_ttl: float = 60,
     cwd: str | None = None,
-    env: dict[str, str] | None = None,
+    env: Mapping[str, str | None] | None = None,
     network_enabled: bool = True,
     network_policy: str | Sequence[str] | None = None,
     resources_limits: InstanceResourcesLimits | None = None,
+    swap: bool | None = None,
+    swap_ratio: float | None = None,
     commit_policy: AbstractCommitPolicy | None = None,
     file_transfer: SyncFileTransfer | AsyncFileTransfer | None = None,
     session_kwargs: Mapping[str, Any] | None = None,
@@ -469,6 +475,8 @@ def session_maker(  # noqa: PLR0913 - explicit routing of session, profile, and 
     Factory-managed arguments take priority over duplicates in session_kwargs.
     network_policy and network_enabled initialize the base session, including lazy
     sessions. Resuming restores stored networking; use the change methods afterward.
+    swap and swap_ratio configure compressed swap at each VM start, including
+    when a lazy session restarts after a snapshot.
 
     Connection arguments, an explicit profile/config_path, and a borrowed client
     are separate sources. Without an explicit source, use the client's environment
@@ -505,6 +513,8 @@ def session_maker(  # noqa: PLR0913 - explicit routing of session, profile, and 
             network_enabled=network_enabled,
             network_policy=network_policy,
             resources_limits=resources_limits,
+            swap=swap,
+            swap_ratio=swap_ratio,
             commit_policy=commit_policy,
             file_transfer=file_transfer,
             session_kwargs=dict(session_kwargs or {}),

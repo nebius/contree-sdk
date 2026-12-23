@@ -89,6 +89,14 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
         return deepcopy(self.session.resources_limits)
 
     @property
+    def swap(self) -> bool | None:
+        return self.session.swap
+
+    @property
+    def swap_ratio(self) -> float | None:
+        return self.session.swap_ratio
+
+    @property
     def network_policy_uuids(self) -> tuple[str, ...]:
         return self.session.network_policy_uuids
 
@@ -165,6 +173,8 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
                 "LazySession commands cannot override networking; "
                 "use change_network_policy() or change_network_enabled()"
             )
+        if request.swap is not None or request.swap_ratio is not None:
+            raise ValueError("swap and swap_ratio require VM startup configuration")
         if request.resources_limits is not None:
             raise ValueError("LazySession commands cannot override resources_limits; use change_resources_limits()")
         request = await self.session.prepare_request(request)
@@ -302,6 +312,7 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
                     shell=request.shell is not None,
                     args=request.args,
                     env=dict(request.env) if request.env is not None else None,
+                    resources_limits=request.process_resources_limits,
                     cwd=request.cwd,
                     uid=request.uid,
                     gid=request.gid,

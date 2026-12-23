@@ -339,12 +339,12 @@ async def test_legacy_networking_overrides_without_changing_defaults(
     session.client.mock("get_network_policy_tag", NetworkPolicyTag(tag="temporary", uuid=POLICY_B))
     with pytest.warns(DeprecationWarning, match="networking is deprecated") as warnings:
         result = await invoke(getattr(session, method), "override", networking=networking)
+    expected_warning = (
+        "networking is deprecated and will be removed in contree-sdk 0.7.0. "
+        "Use network_enabled and network_policy instead."
+    )
     assert (
-        sum(
-            warning.category is DeprecationWarning
-            and str(warning.message) == "networking is deprecated; use network_enabled and network_policy instead"
-            for warning in warnings
-        )
+        sum(warning.category is DeprecationWarning and str(warning.message) == expected_warning for warning in warnings)
         == 1
     )
     if method == "spawn":

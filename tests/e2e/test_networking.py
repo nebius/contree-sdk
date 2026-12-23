@@ -126,7 +126,7 @@ async def deny_policy(network_client):
         if len(page.policies) < 100:
             break
         offset += len(page.policies)
-    policy = await invoke(client.create_network_policy, [])
+    policy = await invoke(client.create_network_policy, cidrs=[])
     try:
         yield policy
     finally:
@@ -145,7 +145,7 @@ async def tagged_policy(network_client):
         if len(page.policies) < 100:
             break
         offset += len(page.policies)
-    policy = await invoke(client.create_network_policy, [NetworkPolicyCIDRRule(cidr="192.0.2.0/24", proto="tcp")])
+    policy = await invoke(client.create_network_policy, cidrs=[NetworkPolicyCIDRRule(cidr="192.0.2.0/24", proto="tcp")])
     tag = f"sdk-e2e-{uuid4().hex}"
     try:
         await invoke(client.set_network_policy_tag, tag, policy.uuid)

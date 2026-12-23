@@ -6,18 +6,21 @@ import io
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from threading import Barrier
 
 import pytest
-from contree_client.models import FileResponse, InstanceResourcesLimits, OperationStatus
+from contree_client.models import FileResponse, InstanceResourcesLimits, InstanceResultResources, OperationStatus
 from contree_client.testing import ContreeAsyncClient, ContreeClient
 
 from contree_sdk import ContreeAsyncSession, ContreeSession
 from contree_sdk.exceptions import FailedOperationError
 from contree_sdk.files import UploadFileSpec
 from contree_sdk.session import ZeroExitCommitPolicy
+from contree_sdk.session.base import instance_result
+from contree_sdk.session.detached import decode_response
 from contree_sdk.store import AsyncMemoryStore, AsyncSQLiteStore, Node, SyncMemoryStore, SyncSQLiteStore
 from tests.unit.session.factories import mock_completion, operation_response, spawn_response
 
@@ -86,6 +89,20 @@ async def test_reopen_finish_and_replay_without_transport(session, tmp_path):
     assert len(session.client.calls_for("follow_operation_events")) == 1
     assert len((await call(resumed, "history"))[0]) == 2
     assert resumed.image_uuid == "img-uuid-1"
+
+
+async def test_replay_legacy_result_without_swap_count_preserves_stored_response(session):
+    pending = await call(session, "spawn_detached", "true")
+    response = operation_response().to_dict()
+    response["metadata"]["result"]["resources"] = {"max_rss": 64}
+    record = replace(pending, response=response)
+
+    resources = instance_result(decode_response(record)).resources
+    assert isinstance(resources, InstanceResultResources)
+    assert resources.max_rss == 64
+    assert resources.swaps == -1
+    assert resources.swap_page_in is ...
+    assert record.response == response
 
 
 async def test_restored_operation_commits_once_on_original_branch(session):
@@ -183,6 +200,8 @@ async def test_streams_are_not_serialized_but_effective_metadata_is(session, tmp
         files={"/data": UploadFileSpec(source=content, uid=12, gid=34, mode=0o640)},
         network_enabled=False,
         resources_limits=InstanceResourcesLimits(cpu=1),
+        swap=True,
+        swap_ratio=0.5,
     )
     assert not stdin.closed
     content.unlink()
@@ -202,6 +221,8 @@ async def test_streams_are_not_serialized_but_effective_metadata_is(session, tmp
     assert context.request.network_enabled is False
     assert context.request.network_policy == ()
     assert context.request.resources_limits == InstanceResourcesLimits(cpu=1)
+    assert context.request.swap is True
+    assert context.request.swap_ratio == pytest.approx(0.5)
     assert context.session_resources_limits == InstanceResourcesLimits(cpu=2, memory_mib=2048)
     assert resumed.resources_limits == InstanceResourcesLimits(cpu=4, memory_mib=2048)
     assert context.attachments[0].uuid == "upload"
@@ -212,6 +233,8 @@ async def test_streams_are_not_serialized_but_effective_metadata_is(session, tmp
     completed = await call(resumed, "get_operation", record.uuid)
     saved = await call(resumed, "get_entry", completed.history_id)
     assert saved.resources_limits == InstanceResourcesLimits(cpu=2, memory_mib=2048)
+    assert saved.swap is None
+    assert saved.swap_ratio is None
     assert resumed.resources_limits == InstanceResourcesLimits(cpu=4, memory_mib=2048)
 
 

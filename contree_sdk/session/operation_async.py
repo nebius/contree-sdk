@@ -14,7 +14,7 @@ from contextlib import suppress
 from typing import IO
 
 from contree_client.exceptions import ConflictError, TooEarlyError, UnprocessableEntityError
-from contree_client.models import FileSpec, InstanceResult, OperationEvent, OperationResponse
+from contree_client.models import FileSpec, InstanceResult, OperationEvent, OperationResponse, ProcessResourcesLimits
 from contree_client.types import ContreeAsyncClient
 
 from contree_sdk.compat import Self
@@ -398,7 +398,8 @@ class AsyncOperation(AsyncOperationContract):
         *,
         shell: bool = False,
         args: Iterable[str] = (),
-        env: dict[str, str] | None = None,
+        env: Mapping[str, str | None] | None = None,
+        resources_limits: ProcessResourcesLimits | None = None,
         cwd: str | None = None,
         uid: int | None = None,
         gid: int | None = None,
@@ -424,7 +425,8 @@ class AsyncOperation(AsyncOperationContract):
                     command,
                     args=subprocess_args,
                     shell=shell,
-                    env=env if env is not None else ...,
+                    env=dict(env) if env is not None else ...,
+                    resources_limits=resources_limits if resources_limits is not None else ...,
                     cwd=cwd if cwd is not None else ...,
                     uid=uid if uid is not None else ...,
                     gid=gid if gid is not None else ...,

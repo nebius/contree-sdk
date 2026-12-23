@@ -33,10 +33,12 @@ class OperationRecord:
     created_at: float = 0.0
     node_id: str = ""
     session_cwd: str | None = None
-    session_env: dict[str, str] = field(default_factory=dict)
+    session_env: dict[str, str | None] = field(default_factory=dict)
     session_network_enabled: bool = True
     session_network_policy_uuids: tuple[str, ...] = ()
     session_resources_limits: InstanceResourcesLimits | None = None
+    session_swap: bool | None = None
+    session_swap_ratio: float | None = None
     files: tuple[str, ...] = ()
     attachments: tuple[StagedFile, ...] = ()
     response: dict[str, JSONValue] | None = None

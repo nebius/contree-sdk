@@ -314,6 +314,8 @@ class SessionStore:
             network_enabled=before.network_enabled if before else True,
             network_policy_uuids=before.network_policy_uuids if before else (),
             resources_limits=before.resources_limits if before else None,
+            swap=before.swap if before else None,
+            swap_ratio=before.swap_ratio if before else None,
         )
         self.backend.append(key, node)
         self.connection.execute(
@@ -537,6 +539,8 @@ class SessionStore:
                     network_enabled=source.network_enabled,
                     network_policy_uuids=source.network_policy_uuids,
                     resources_limits=source.resources_limits,
+                    swap=source.swap,
+                    swap_ratio=source.swap_ratio,
                 )
                 self.backend.append(key, marker)
             self.register(key, marker_id)
@@ -555,7 +559,7 @@ class SessionStore:
             if value := self.session:
                 self.append_image(value.current_image, "cd", cwd, "")
 
-    def get_env(self) -> dict[str, str]:
+    def get_env(self) -> dict[str, str | None]:
         return dict(self.connection.execute("SELECT name,value FROM cli_env WHERE session=?", (self.session_key,)))
 
     def update_env(self, values: dict[str, str | None]) -> None:

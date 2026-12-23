@@ -1,7 +1,7 @@
 """Reconstruct subprocess results from the operation's shared event stream."""
 
 import base64
-from dataclasses import fields, replace
+from dataclasses import replace
 
 from contree_client.models import (
     EventDataExit,
@@ -28,9 +28,7 @@ def integer(value: object) -> int:
 def normalized_exit(data: EventDataExit) -> EventDataExit:
     if not isinstance(data.resources, EventResources):
         raise TypeError("expected resource counters")
-    resources = EventResources(**{
-        field.name: integer(getattr(data.resources, field.name)) for field in fields(data.resources)
-    })
+    resources = EventResources(**{name: integer(value) for name, value in data.resources.to_dict().items()})
     return replace(
         data,
         pid=integer(data.pid),
@@ -149,6 +147,8 @@ class SubprocessResult:
                 shared_memory=usage.shared_memory,
                 signals=usage.signals_received,
                 swaps=usage.swaps,
+                swap_page_in=usage.swap_page_in,
+                swap_page_out=usage.swap_page_out,
                 system_cpu_time=system_time,
                 unshared_memory=usage.unshared_memory,
                 user_cpu_time=user_time,

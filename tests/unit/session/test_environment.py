@@ -4,7 +4,7 @@ import inspect
 from copy import deepcopy
 
 import pytest
-from contree_client.models import InstanceResourcesLimits
+from contree_client.models import InstanceResourcesLimits, ProcessResourcesLimits
 from contree_client.testing import ContreeAsyncClient, ContreeClient
 
 from contree_sdk import AsyncLazySession, ContreeAsyncSession, ContreeSession, LazySession, RunRequest
@@ -39,7 +39,7 @@ async def session(request):
     await call(instance.store, "close")
 
 
-@pytest.mark.parametrize("env", [None, {}, {"A": "command", "C": "new"}])
+@pytest.mark.parametrize("env", [None, {}, {"A": "command", "C": "new"}, {"A": None, "C": ""}])
 @pytest.mark.parametrize("disposable", [False, True])
 @pytest.mark.parametrize("preserve_env", [False, True])
 async def test_command_overlay_reaches_transport_and_keeps_session_defaults(session, env, disposable, preserve_env):
@@ -91,11 +91,33 @@ async def test_image_workdir_preservation_reaches_transport(session, method, opt
     assert sent["preserve_cwd"] is expected
 
 
-async def test_lazy_command_rejects_image_workdir_preservation_before_start(session):
+async def test_vm_swap_override_does_not_replace_session_defaults(session):
+    base = type(session)(session.client, image="base", swap=True, swap_ratio=0.5)
+    mock_completion(session.client, operation_response())
+    await call(base, "run", "first", swap=False, swap_ratio=0.25)
+    first = session.client.calls_for("spawn_instance")[0].kwargs
+    assert (first["swap"], first["swap_ratio"]) == (False, 0.25)
+
+    resumed = type(session)(session.client, store=base.store, session_id=base.session_id)
+    await call(resumed, "spawn", "second")
+    second = session.client.calls_for("spawn_instance")[1].kwargs
+    assert (second["swap"], second["swap_ratio"]) == (True, 0.5)
+    await call(base.store, "close")
+
+
+async def test_regular_command_rejects_subprocess_limits(session):
+    request = RunRequest(command="echo", process_resources_limits=ProcessResourcesLimits(swap=False))
+    with pytest.raises(ValueError, match="process_resources_limits"):
+        await call(session, "spawn_request", request)
+    assert not session.client.calls_for("spawn_instance")
+
+
+@pytest.mark.parametrize("options", [{"preserve_cwd": True}, {"swap": False}, {"swap_ratio": 0.5}])
+async def test_lazy_command_rejects_vm_settings_before_start(session, options):
     lazy = AsyncLazySession(session) if isinstance(session, ContreeAsyncSession) else LazySession(session)
 
-    with pytest.raises(ValueError, match="preserve_cwd"):
-        await call(lazy, "execute", RunRequest(shell=":", preserve_cwd=True))
+    with pytest.raises(ValueError, match=next(iter(options))):
+        await call(lazy, "execute", RunRequest(shell=":", **options))
 
     assert not session.client.calls_for("spawn_instance")
 
@@ -222,6 +244,8 @@ async def test_legacy_history_without_resources_uses_service_defaults(session):
     operation = await call(session, "spawn", "command")
     assert operation.context.request.resources_limits is None
     assert session.client.calls_for("spawn_instance")[0].kwargs["resources_limits"] is Ellipsis
+    assert session.client.calls_for("spawn_instance")[0].kwargs["swap"] is ...
+    assert session.client.calls_for("spawn_instance")[0].kwargs["swap_ratio"] is ...
 
 
 @pytest.mark.parametrize("limits", [None, InstanceResourcesLimits(), InstanceResourcesLimits(cpu=1)])

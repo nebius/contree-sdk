@@ -3,7 +3,7 @@ import os
 import pytest
 from contree_client.asyncio import ContreeAsyncClient
 from contree_client.exceptions import UnprocessableEntityError
-from contree_client.models import StreamRepr
+from contree_client.models import InstanceResultResources, OperationInstanceMetadata, ProcessResourcesLimits, StreamRepr
 from contree_client.sync import ContreeClient
 
 from contree_sdk.session import AsyncLazySession, ContreeAsyncSession, ContreeSession, IdleSnapshotPolicy
@@ -81,6 +81,24 @@ async def test_async_files_branching_and_persistent_resume(image, tmp_path):
             assert resumed.env == {"MODE": "main"}
     finally:
         await store.close()
+
+
+async def test_lazy_vm_and_process_swap(image):
+    async with ContreeAsyncClient.from_profile(timeout=30, retry=None) as client:
+        base = ContreeAsyncSession(client, image=image, network_enabled=False, swap=True, swap_ratio=0.5)
+        async with AsyncLazySession(base, vm_timeout=120) as session:
+            result = await session.run("true", process_resources_limits=ProcessResourcesLimits(swap=False), timeout=20)
+            assert exit_code_of(result) == 0
+            assert isinstance(result.resources, InstanceResultResources)
+            assert type(result.resources.swaps) is int
+
+            assert session.operation is not None
+            operation_id = session.operation.uuid
+
+        operation = await client.get_operation_status(operation_id)
+        assert isinstance(operation.metadata, OperationInstanceMetadata)
+        assert operation.metadata.swap is True
+        assert operation.metadata.swap_ratio == pytest.approx(0.5)
 
 
 async def test_missing_cwd_keeps_note_in_same_vm(image, monkeypatch):

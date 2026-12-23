@@ -12,7 +12,13 @@ from pathlib import PurePosixPath
 from shlex import quote
 from types import MappingProxyType
 
-from contree_client.models import InstanceResourcesLimits, InstanceResult, InstanceResultState, StreamRepr
+from contree_client.models import (
+    InstanceResourcesLimits,
+    InstanceResult,
+    InstanceResultState,
+    ProcessResourcesLimits,
+    StreamRepr,
+)
 
 from contree_sdk.exceptions import FileWriteError
 from contree_sdk.files import InputSource, RunFiles, StagedFile
@@ -27,12 +33,16 @@ class RunRequest:
     are copied at construction. File sources and stdin remain caller-owned.
     Exactly one of ``command`` and ``shell`` must be supplied. Results are saved
     by default; use ``disposable=True`` to leave session history unchanged.
+
+    A None environment value removes an inherited variable for this command.
+    ``swap`` and ``swap_ratio`` configure VM-wide swap at startup.
+    ``process_resources_limits`` applies only to a lazy command and its descendants.
     """
 
     command: str | None = None
     shell: str | None = None
     args: tuple[str, ...] = ()
-    env: Mapping[str, str] | None = None
+    env: Mapping[str, str | None] | None = None
     cwd: str | None = None
     network_enabled: bool | None = None
     network_policy: str | Sequence[str] | None = None
@@ -48,6 +58,9 @@ class RunRequest:
     uid: int | None = None
     gid: int | None = None
     resources_limits: InstanceResourcesLimits | None = None
+    swap: bool | None = None
+    swap_ratio: float | None = None
+    process_resources_limits: ProcessResourcesLimits | None = None
 
     def __post_init__(self) -> None:
         if (self.command is None) == (self.shell is None):
@@ -83,10 +96,12 @@ class OperationContext:
     created_at: float = field(default_factory=time.time)
     position_version: int = 0
     session_cwd: str | None = None
-    session_env: Mapping[str, str] = field(default_factory=dict)
+    session_env: Mapping[str, str | None] = field(default_factory=dict)
     session_network_enabled: bool = True
     session_network_policy_uuids: tuple[str, ...] = ()
     session_resources_limits: InstanceResourcesLimits | None = None
+    session_swap: bool | None = None
+    session_swap_ratio: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "session_env", MappingProxyType(dict(self.session_env)))
