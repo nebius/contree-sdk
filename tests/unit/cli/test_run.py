@@ -1485,8 +1485,7 @@ EVENT_TS = "2026-01-01T00:00:00.000000+00:00"
 
 
 def full_resources() -> dict:
-    """The complete per-process resource usage block every real `exit`
-    event carries (all counters are required by the API schema)."""
+    """Required resource counters for a process exit event."""
     counters = (
         "user_time_us",
         "sys_time_us",

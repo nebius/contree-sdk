@@ -27,7 +27,9 @@ class HistoryEntry:
     applied_files: tuple[str, ...] = ()
     data: dict[str, JSONValue] = field(default_factory=dict)
     cwd: str | None = None
-    env: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str | None] = field(default_factory=dict)
     network_enabled: bool = True
     network_policy_uuids: tuple[str, ...] = ()
     resources_limits: InstanceResourcesLimits | None = None
+    swap: bool | None = None
+    swap_ratio: float | None = None

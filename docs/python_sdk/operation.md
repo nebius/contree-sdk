@@ -108,6 +108,15 @@ if needed. This also happens when the block raises an exception.
 The subprocess shares the operation's live filesystem. It has its own `spid` and
 result, but no separate session-history entry.
 
+To limit a subprocess tree, pass `resources_limits=ProcessResourcesLimits(swap=False)`
+to `operation.run()` using the model from `contree_client.models`. This disables
+swap for that tree. Enabling it requires swap support in the VM.
+
+When resource usage is available, `result.resources.swaps` reports total swap
+I/O in bytes, or `-1` if unavailable. Check `swap_page_in` and `swap_page_out`
+independently with `is not ...` before using their values. Zero is a measured
+count. An omitted counter stays unset.
+
 To place already-uploaded files in a running operation, pass the prepared
 path-to-`FileSpec` mapping to `operation.apply_files()` (await it for an async
 operation). For example, `operation.apply_files(session.file_transfer.prepare_files({"/input": b"data"}) or {})`.

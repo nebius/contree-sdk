@@ -18,7 +18,12 @@ def apply_legacy_networking(
         raise ValueError("networking cannot be combined with network_enabled or network_policy")
 
     # Backward compatibility workaround for the deprecated networking argument on run()/spawn().
-    warn("networking is deprecated; use network_enabled and network_policy instead", DeprecationWarning, stacklevel=3)
+    warn(
+        "networking is deprecated and will be removed in contree-sdk 0.7.0. "
+        "Use network_enabled and network_policy instead.",
+        DeprecationWarning,
+        stacklevel=3,
+    )
     enabled = True if networking.enabled is ... else networking.enabled
     policy = () if networking.policy is ... else networking.policy
     return enabled, policy

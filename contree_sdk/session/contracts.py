@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from typing import IO
 
-from contree_client.models import FileSpec, InstanceResult, OperationEvent, OperationResponse
+from contree_client.models import FileSpec, InstanceResult, OperationEvent, OperationResponse, ProcessResourcesLimits
 
 from contree_sdk.compat import Self
 from contree_sdk.execution import OperationContext
@@ -120,7 +120,8 @@ class OperationContract(ABC):
         *,
         shell: bool = False,
         args: Iterable[str] = (),
-        env: dict[str, str] | None = None,
+        env: Mapping[str, str | None] | None = None,
+        resources_limits: ProcessResourcesLimits | None = None,
         cwd: str | None = None,
         uid: int | None = None,
         gid: int | None = None,
@@ -199,7 +200,8 @@ class AsyncOperationContract(ABC):
         *,
         shell: bool = False,
         args: Iterable[str] = (),
-        env: dict[str, str] | None = None,
+        env: Mapping[str, str | None] | None = None,
+        resources_limits: ProcessResourcesLimits | None = None,
         cwd: str | None = None,
         uid: int | None = None,
         gid: int | None = None,

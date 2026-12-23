@@ -177,6 +177,8 @@ async def test_custom_class_receives_components_and_options(profile, asynchronou
         "env": {"A": "B"},
         "commit_policy": commit,
         "resources_limits": resources,
+        "swap": False,
+        "swap_ratio": 0.5,
         "session_kwargs": {
             "label": "selected",
             "snapshot_policy": policy,
@@ -207,6 +209,8 @@ async def test_custom_class_receives_components_and_options(profile, asynchronou
     assert session.snapshot_timeout == 7
     assert session.vm_timeout == 120
     assert session.session.resources_limits == resources
+    assert session.swap is False
+    assert session.swap_ratio == pytest.approx(0.5)
     assert session.session.store is store
     assert options["session_kwargs"] == original_kwargs
     assert isinstance(session.session.file_transfer, (CachedFileTransfer, AsyncCachedFileTransfer))
@@ -518,8 +522,8 @@ def test_plain_session_subclass_preserves_request_hook(profile):
     from dataclasses import replace
 
     class PersistentSession(ContreeSession):
-        def __init__(self, client, *, label, **kwargs):
-            super().__init__(client, **kwargs)
+        def __init__(self, client, *, label, swap, swap_ratio, **kwargs):
+            super().__init__(client, swap=swap, swap_ratio=swap_ratio, **kwargs)
             self.label = label
 
         def prepare_request(self, request):
@@ -536,6 +540,8 @@ def test_plain_session_subclass_preserves_request_hook(profile):
 
         assert type(session) is PersistentSession
         assert session.label == "chosen"
+        assert session.swap is None
+        assert session.swap_ratio is None
         assert session.prepare_request(RunRequest(command="echo")).disposable is False
 
 

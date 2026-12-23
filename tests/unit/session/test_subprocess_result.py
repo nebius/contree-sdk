@@ -113,6 +113,8 @@ def test_empty_output_and_complete_resources_state_mapping():
     )
     assert isinstance(result.resources, InstanceResultResources)
     assert result.resources.cost is Ellipsis
+    assert result.resources.swap_page_in is ...
+    assert result.resources.swap_page_out is ...
 
 
 @pytest.mark.parametrize(("code", "signal"), [(7, -1), (-1, 9)])
@@ -250,6 +252,7 @@ def test_integer_valued_json_floats_produce_integer_state_and_resources(limit):
     exit_payload = exited().data
     assert isinstance(spawn_payload, EventDataSpawn)
     assert isinstance(exit_payload, EventDataExit)
+    assert isinstance(exit_payload.resources, EventResources)
     spawn_data = EventDataSpawn.from_dict({**spawn_payload.to_dict(), "pid": 123.0, "truncate_at": limit})
     exit_data = EventDataExit.from_dict({
         **exit_payload.to_dict(),
@@ -257,7 +260,7 @@ def test_integer_valued_json_floats_produce_integer_state_and_resources(limit):
         "code": 0.0,
         "signal": -1.0,
         "duration_ms": 1234.0,
-        "resources": {name: float(value) for name, value in asdict(exit_payload.resources).items()},
+        "resources": {name: float(value) for name, value in exit_payload.resources.to_dict().items()},
     })
     accumulator = SubprocessResult()
     accumulator.observe(event("spawn", spawn_data))
@@ -273,7 +276,7 @@ def test_integer_valued_json_floats_produce_integer_state_and_resources(limit):
     assert type(result.state.exit_code) is int
     assert type(result.state.signal) is int
     float_fields = {"cost", "elapsed_time", "monotonic_time", "system_cpu_time", "user_cpu_time"}
-    for name, value in asdict(result.resources).items():
+    for name, value in result.resources.to_dict().items():
         if name not in float_fields:
             assert type(value) is int
     assert result.resources.max_rss == 1024
@@ -296,13 +299,22 @@ def test_invalid_output_limit_is_rejected_without_truncating_it(limit):
     assert repeated.value is failure.value
 
 
-def test_nonintegral_resource_counter_is_rejected():
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("max_rss_kb", 1.5, "integer-valued"),
+        ("swaps", ..., "missing.*swaps"),
+        ("swap_page_in", 1.5, "integer-valued"),
+        ("swap_page_out", None, "integer-valued"),
+    ],
+)
+def test_invalid_resource_counter_is_rejected(name, value, message):
     payload = exited().data
     assert isinstance(payload, EventDataExit)
     data = asdict(payload)
-    data["resources"]["max_rss_kb"] = 1.5
+    data["resources"][name] = value
     accumulator = SubprocessResult()
     accumulator.observe(spawn())
 
-    with pytest.raises(RuntimeError, match="integer-valued"):
+    with pytest.raises(RuntimeError, match=message):
         accumulator.observe(event("exit", EventDataExit.from_dict(data)))

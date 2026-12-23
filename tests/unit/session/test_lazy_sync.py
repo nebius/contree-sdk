@@ -8,6 +8,7 @@ from contree_client.models import (
     InstanceResourcesLimits,
     InstanceResultState,
     OperationStatus,
+    ProcessResourcesLimits,
     StreamRepr,
 )
 
@@ -29,7 +30,7 @@ def wait_state(lazy, predicate):
 def test_shared_vm_snapshot_and_next_image():
     resources = InstanceResourcesLimits(cpu=2, memory_mib=2048)
     client = LiveClient()
-    base = ContreeSession(client, image="base", resources_limits=resources)
+    base = ContreeSession(client, image="base", resources_limits=resources, swap=True, swap_ratio=0.5)
     with LazySession(base) as lazy:
         assert not client.calls_for("spawn_instance")
         assert (lazy.prepare_request(RunRequest(command="first"))).resources_limits == resources
@@ -45,13 +46,20 @@ def test_shared_vm_snapshot_and_next_image():
         assert entry is not None
         assert entry.image_uuid == "image-op-1"
         assert len(base.history()[0]) == 2
-        lazy.run("third")
+        lazy.run(
+            "third", env={"REMOVE": None, "EMPTY": ""}, process_resources_limits=ProcessResourcesLimits(swap=False)
+        )
         assert client.calls_for("spawn_instance")[1].kwargs["image"] == "image-op-1"
         assert all(call.kwargs["resources_limits"] == resources for call in client.calls_for("spawn_instance"))
         assert all(
-            call.kwargs.get("resources_limits", ...) is Ellipsis
-            for call in client.calls_for("operation_subprocess_create")
+            call.kwargs["swap"] is True and call.kwargs["swap_ratio"] == pytest.approx(0.5)
+            for call in client.calls_for("spawn_instance")
         )
+        first, second, third = client.calls_for("operation_subprocess_create")
+        assert first.kwargs.get("resources_limits", ...) is ...
+        assert second.kwargs.get("resources_limits", ...) is ...
+        assert third.kwargs["resources_limits"] == ProcessResourcesLimits(swap=False)
+        assert third.kwargs["env"] == {"REMOVE": None, "EMPTY": ""}
     assert lazy.phase == "closed"
     assert lazy.worker is not None
     assert not lazy.worker.is_alive()

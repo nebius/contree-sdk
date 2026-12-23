@@ -1,17 +1,35 @@
 # SDK migration guide
 
-## Upgrade to the 0.6 session API
+## Upgrade to contree-sdk 0.7.0 (upcoming)
 
-The upcoming 0.6 release uses `0.6.0.dev0` during development.
+Before upgrading, replace `networking=` on regular session `run()` and `spawn()`
+calls with `network_enabled=` and `network_policy=`.
+
+## Upgrade to contree-sdk 0.6.0
+
+This release requires `contree-client~=0.7.0`.
+
+### Custom extensions
+
+- Custom non-lazy session constructors passed via `session_type=` must accept
+  `swap` and `swap_ratio`. Sandbox factories pass `None` for each omitted option.
+- Update overrides of `prepare_environment()`, `OperationContract.run()`, and
+  `AsyncOperationContract.run()` to accept `env: Mapping[str, str | None] | None`.
+  Preserve keys with `None` values when merging or forwarding overrides. They
+  unset inherited variables for the command.
+- Custom operation handles used by lazy sessions must accept `resources_limits`
+  on `run()`. Lazy sessions pass `None` when no subprocess limits are set.
+
+## Upgrade to contree-sdk 0.5.2
 
 ### Networking and extension hooks
 
-Requires `contree-client>=0.6.0`. See
-[Configure session networking](sessions.md#configure-session-networking) for usage.
+See [Configure session networking](sessions.md#configure-session-networking) for usage.
 
 - Replace `RunRequest(networking=...)` with `network_enabled=` and `network_policy=`.
   Regular session `run()` and `spawn()` still accept `networking=`, emit
   `DeprecationWarning`, and reject combining it with non-None new arguments.
+  `contree-sdk` 0.7.0 will remove the `networking=` argument from both methods.
 - Async session and lazy-session `prepare_request()` overrides must now use
   `async def` and await the base hook. Sync hooks remain synchronous.
 

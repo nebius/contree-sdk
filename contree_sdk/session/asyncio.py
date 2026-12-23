@@ -109,10 +109,12 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
         store: AsyncStore | None = None,
         file_transfer: AsyncFileTransfer | None = None,
         cwd: str | None = None,
-        env: dict[str, str] | None = None,
+        env: Mapping[str, str | None] | None = None,
         network_enabled: bool = True,
         network_policy: str | Sequence[str] | None = None,
         resources_limits: InstanceResourcesLimits | None = None,
+        swap: bool | None = None,
+        swap_ratio: float | None = None,
         commit_policy: AbstractCommitPolicy | None = None,
     ) -> None:
         if image is None and session_id is None:
@@ -128,12 +130,14 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
         self.cwd_override = cwd
         self.env_override = env
         self.cwd = cwd
-        self.env: dict[str, str] = env if env is not None else {}
+        self.env = dict(env or {})
         self._network_enabled = validate_network_enabled(network_enabled)
         self._initial_network_policy = validate_policy_references(network_policy)
         self._network_policy_uuids: tuple[str, ...] = ()
         self.resources_limits = deepcopy(resources_limits)
         self.resources_limits_override = self.resources_limits
+        self.swap = self.swap_override = swap
+        self.swap_ratio = self.swap_ratio_override = swap_ratio
         self.image_uuid: str | None = None
         self.tip_id = ""
         self.node_id = node_id
@@ -265,6 +269,7 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
         image_uuid, cwd, env = self.image_uuid, self.cwd, dict(self.env)
         network_policy_uuids, network_enabled = self.network_policy_uuids, self.network_enabled
         resources_limits = deepcopy(self.resources_limits)
+        swap, swap_ratio = self.swap, self.swap_ratio
         branch = self._active_branch
         prepared = await self.file_transfer.prepare_files(files)
         attachments = tuple(StagedFile.from_spec(path, spec) for path, spec in (prepared or {}).items())
@@ -281,6 +286,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
             network_enabled=network_enabled,
             network_policy_uuids=network_policy_uuids,
             resources_limits=resources_limits,
+            swap=swap,
+            swap_ratio=swap_ratio,
         )
         await self.store.append(self.session_id, node)
         entry = entry_from_node(self.session_id, node)
@@ -320,7 +327,7 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
         *,
         shell: str | None = None,
         args: Iterable[str] = (),
-        env: dict[str, str] | None = None,
+        env: Mapping[str, str | None] | None = None,
         cwd: str | None = None,
         network_enabled: bool | None = None,
         network_policy: str | Sequence[str] | None = None,
@@ -337,6 +344,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
         uid: int | None = None,
         gid: int | None = None,
         resources_limits: InstanceResourcesLimits | None = None,
+        swap: bool | None = None,
+        swap_ratio: float | None = None,
     ) -> AsyncOperationContract:
         network_enabled, network_policy = apply_legacy_networking(networking, network_enabled, network_policy)
 
@@ -360,6 +369,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
             uid=uid,
             gid=gid,
             resources_limits=resources_limits,
+            swap=swap,
+            swap_ratio=swap_ratio,
         )
         return await self.spawn_request(request)
 
@@ -506,6 +517,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
             network_enabled=context.session_network_enabled,
             network_policy_uuids=context.session_network_policy_uuids,
             resources_limits=context.session_resources_limits,
+            swap=context.session_swap,
+            swap_ratio=context.session_swap_ratio,
             payload={"record": completed.to_dict(), "staging_complete": image_uuid is not None},
         )
         try:
@@ -619,6 +632,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
             network_enabled=context.session_network_enabled,
             network_policy_uuids=context.session_network_policy_uuids,
             resources_limits=context.session_resources_limits,
+            swap=context.session_swap,
+            swap_ratio=context.session_swap_ratio,
         )
         await self.store.append(self.session_id, node)
         entry = entry_from_node(self.session_id, node)
@@ -643,7 +658,7 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
         *,
         shell: str | None = None,
         args: Iterable[str] = (),
-        env: dict[str, str] | None = None,
+        env: Mapping[str, str | None] | None = None,
         cwd: str | None = None,
         network_enabled: bool | None = None,
         network_policy: str | Sequence[str] | None = None,
@@ -660,6 +675,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
         uid: int | None = None,
         gid: int | None = None,
         resources_limits: InstanceResourcesLimits | None = None,
+        swap: bool | None = None,
+        swap_ratio: float | None = None,
         branch: str | None = None,
     ) -> PendingRun:
         network_enabled, network_policy = apply_legacy_networking(networking, network_enabled, network_policy)
@@ -684,6 +701,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
             uid=uid,
             gid=gid,
             resources_limits=resources_limits,
+            swap=swap,
+            swap_ratio=swap_ratio,
         )
         return self.create_pending_run(request, branch=branch)
 
@@ -694,6 +713,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
         self.cwd = entry.cwd
         self.env = dict(entry.env)
         self.resources_limits = deepcopy(entry.resources_limits)
+        self.swap = entry.swap
+        self.swap_ratio = entry.swap_ratio
         self._network_policy_uuids = entry.network_policy_uuids
         self._network_enabled = entry.network_enabled
 
@@ -802,7 +823,7 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
         """
         return await self.client.resolve_image(image)
 
-    def prepare_environment(self, env: Mapping[str, str] | None) -> dict[str, str] | None:
+    def prepare_environment(self, env: Mapping[str, str | None] | None) -> dict[str, str | None] | None:
         """Overlay command variables on session defaults without mutating either input.
 
         Returns:
@@ -835,6 +856,9 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
             if request.network_policy is None
             else await self.resolve_network_policy(request.network_policy)
         )
+        effective_swap = self.swap if request.swap is None else request.swap
+        effective_swap_ratio = self.swap_ratio if request.swap_ratio is None else request.swap_ratio
+
         return replace(
             request,
             env=effective_env,
@@ -842,6 +866,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
             network_enabled=effective_network_enabled,
             network_policy=effective_network_policy_uuids,
             resources_limits=effective_resources_limits,
+            swap=effective_swap,
+            swap_ratio=effective_swap_ratio,
         )
 
     def create_inspector(self, image_uuid: str) -> AsyncImageInspector:
@@ -910,11 +936,14 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
         view = await self.inspect()
         return await view.read_file(path)
 
-    async def spawn_request(self, request: RunRequest) -> AsyncOperationContract:
+    async def spawn_request(self, request: RunRequest) -> AsyncOperationContract:  # noqa: PLR0914 - snapshot defaults
         """Prepare and submit a command, then construct its operation through the factory.
 
         Returns:
             A bound operation whose context records the effective request.
+
+        Raises:
+            ValueError: The request specifies limits for a subprocess instead of a VM.
 
         """
         await self.ensure_ready()
@@ -923,11 +952,15 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
         position_version = self._position_version
         session_cwd, session_env = self.cwd, dict(self.env)
         session_resources_limits = deepcopy(self.resources_limits)
+        session_swap, session_swap_ratio = self.swap, self.swap_ratio
         session_network_enabled = self.network_enabled
         session_network_policy_uuids = self.network_policy_uuids
         branch = self._active_branch
 
         request = await self.prepare_request(request)
+        if request.process_resources_limits is not None:
+            raise ValueError("process_resources_limits require a subprocess; use resources_limits for a new VM")
+
         files = {item.path: item.as_spec() for item in await self.pending_files(parent_id)}
         files.update(await self.file_transfer.prepare_files(request.files) or {})
         stdin = None
@@ -948,6 +981,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
             session_cwd=session_cwd,
             session_env=session_env,
             session_resources_limits=session_resources_limits,
+            session_swap=session_swap,
+            session_swap_ratio=session_swap_ratio,
             session_network_enabled=session_network_enabled,
             session_network_policy_uuids=session_network_policy_uuids,
         )
@@ -990,6 +1025,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
             uid=request.uid if request.uid is not None else ...,
             gid=request.gid if request.gid is not None else ...,
             resources_limits=request.resources_limits if request.resources_limits is not None else ...,
+            swap=request.swap if request.swap is not None else ...,
+            swap_ratio=request.swap_ratio if request.swap_ratio is not None else ...,
             networking=InstanceNetworking(
                 enabled=cast("bool", request.network_enabled), policy=list(request.network_policy or ())
             ),
@@ -1059,6 +1096,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
                 cwd=self.cwd,
                 env=self.env,
                 resources_limits=self.resources_limits,
+                swap=self.swap,
+                swap_ratio=self.swap_ratio,
             )
             try:
                 await self.store.append(self.session_id, root)
@@ -1087,6 +1126,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
             self.env = dict(self.env_override)
         if self.resources_limits_override is not None:
             self.resources_limits = self.resources_limits_override
+        self.swap = self.swap_override if self.swap_override is not None else self.swap
+        self.swap_ratio = self.swap_ratio_override if self.swap_ratio_override is not None else self.swap_ratio
         self._branches = {"main": self.tip_id}
 
     async def get_entry(self, node_id: str) -> HistoryEntry:
@@ -1125,6 +1166,8 @@ class ContreeAsyncSession(AsyncExecutor):  # noqa: PLR0904 - public extension co
             cwd=self.cwd,
             env=self.env,
             resources_limits=self.resources_limits,
+            swap=self.swap,
+            swap_ratio=self.swap_ratio,
             network_enabled=self.network_enabled,
             network_policy_uuids=self.network_policy_uuids,
         )

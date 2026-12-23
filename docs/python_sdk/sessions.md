@@ -564,8 +564,70 @@ assert sandbox_api.sync.calls_for("spawn_instance")[0].kwargs["resources_limits"
 
 A regular session's per-operation override replaces the model for that operation
 without changing saved session defaults. Lazy sessions apply the saved defaults
-on each VM start and reject per-command resource overrides. See
+on each VM start and reject per-command VM resource overrides. See
 {doc}`manual-sandbox` for resource configuration through the session factory.
+
+### Configure VM and process swap
+
+Pass `swap` and `swap_ratio` to the session factory to configure compressed
+swap at VM startup. The ratio is a fraction of usable guest RAM greater than
+zero and at most one. Omitting both settings uses saved defaults when present
+and service defaults otherwise. Regular sessions also accept per-operation
+overrides on `run()` and `spawn()`. These leave the session defaults unchanged.
+
+In a VM with swap enabled, `InstanceResourcesLimits(swap=False)` disables swap
+for the primary process tree. A lazy command runs in a separate process tree
+and accepts `process_resources_limits` for that command only.
+
+<!--
+name: test_lazy_process_limits; fixtures: sandbox_api
+-->
+
+```python
+from contree_client.models import ProcessResourcesLimits
+
+from contree_sdk import create_sandbox_session
+
+with create_sandbox_session(image="tag:alpine:latest", swap=True, swap_ratio=0.5) as session:
+    session.run("true", process_resources_limits=ProcessResourcesLimits(swap=False))
+```
+
+<!--
+name: test_lazy_process_limits
+```python
+vm = sandbox_api.sync.calls_for("spawn_instance")[0].kwargs
+assert (vm["swap"], vm["swap_ratio"]) == (True, 0.5)
+process = sandbox_api.sync.calls_for("operation_subprocess_create")[0].kwargs
+assert process["resources_limits"].swap is False
+```
+-->
+
+## Override environment variables
+
+Omit a key to inherit its value. For a single command, pass `None` to unset a
+variable or `""` to keep it present with an empty value.
+
+<!--
+name: test_command_environment_overrides; fixtures: sandbox_api
+-->
+
+```python
+from contree_sdk import create_sandbox_session
+
+with create_sandbox_session(image="tag:alpine:latest") as session:
+    session.run("true", env={"HTTP_PROXY": None, "LABEL": ""})
+```
+
+<!--
+name: test_command_environment_overrides
+```python
+process = sandbox_api.sync.calls_for("operation_subprocess_create")[0].kwargs
+assert process["env"] == {"HTTP_PROXY": None, "LABEL": ""}
+```
+-->
+
+On a regular session, `session.set_env({"LABEL": None})` removes the saved
+override so the image default can apply again.
 
 ## Configure session networking
 
