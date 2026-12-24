@@ -78,3 +78,10 @@ Image imports have a 10-minute timeout, configurable via `ConTreeEnvironment.IMA
 The adapter uses the SDK's `AsyncLazySession` to run Harbor commands as
 subprocesses in one ConTree VM. After an idle snapshot, the next command starts
 a VM from the saved image.
+
+Harbor directory uploads merge the source contents into the guest destination.
+They preserve executable files, empty directories, and supported relative
+symlinks. The adapter uses the SDK's temporary tar on the host for the life of
+the call. For `/`, the SDK splits the archive and applies all parts to the same
+VM. See [SDK directory uploads](../python_sdk/files.md#upload-a-directory) for its
+archive contract and guest command requirements.

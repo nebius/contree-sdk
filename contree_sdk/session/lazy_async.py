@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Sequence
 from concurrent.futures import Future
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from copy import deepcopy
 from functools import partial
 from math import isfinite
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Literal
 
 from contree_client.models import DirectoryList, GrepResult, InstanceResourcesLimits, InstanceResult, OperationEvent
@@ -24,7 +26,13 @@ from contree_sdk.session.cleanup import await_cleanup
 from contree_sdk.session.contracts import AsyncOperationContract, AsyncSubprocessContract
 from contree_sdk.session.inspection import AsyncSessionInspector
 from contree_sdk.session.lazy_state import LazyPhase, LazyState
-from contree_sdk.session.live_files import prepare_live_sources
+from contree_sdk.session.live_files import (
+    apply_archive_parts_async,
+    create_directory_archive,
+    directory_upload_parts,
+    prepare_live_sources,
+    validate_live_destination,
+)
 from contree_sdk.session.models import HistoryEntry
 from contree_sdk.session.networking import validate_network_enabled, validate_policy_references
 from contree_sdk.session.snapshot_policy import (
@@ -553,15 +561,18 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
             self.session.file_transfer.on_progress,
         )
 
-    async def _inspection_source_locked(self, timeout: float | None) -> AsyncImageInspector | str:
+    async def _inspection_source_locked(
+        self, timeout: float | None, write: bool
+    ) -> AsyncImageInspector | AsyncOperationContract:
         await self.session.ensure_ready()
         loop = asyncio.get_running_loop()
         deadline = None if timeout is None else loop.time() + timeout
         while True:
             self.state.check()
             started = False
-            if self.state.phase == "cold":
-                if not await self.session.pending_files():
+            can_admit = not write or not self._changing_configuration
+            if self.state.phase == "cold" and can_admit:
+                if not write and not await self.session.pending_files():
                     return self.session.create_inspector(
                         require_str(self.session.image_uuid, "session has no resolved image")
                     )
@@ -573,7 +584,7 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
                     raise
                 self.state.check()
                 started = True
-            if self.state.phase == "running":
+            if self.state.phase == "running" and can_admit:
                 if not started:
                     try:
                         self.state.wants_snapshot(self._snapshot_requested())
@@ -591,7 +602,7 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
                         self._notify()
                         raise
                     self.state.inspecting += 1
-                    return self.operation.uuid
+                    return self.operation
             self._notify()
             remaining = None if deadline is None else deadline - loop.time()
             try:
@@ -626,9 +637,25 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
             TimeoutError: Admission or VM startup exceeds the timeout.
 
         """  # noqa: DOC502 - the admission helper raises these exceptions
+        async with self.reserve_file_source(timeout=timeout) as source:
+            yield source.uuid if isinstance(source, AsyncOperationContract) else source
+
+    @asynccontextmanager
+    async def reserve_file_source(
+        self, *, write: bool = False, timeout: float | None = None
+    ) -> AsyncIterator[AsyncImageInspector | AsyncOperationContract]:
+        """Hold the selected filesystem against snapshot until the caller exits.
+
+        Writes always reserve a ready VM and start one when needed. Reads can
+        use a saved image when no VM or staged inputs are present.
+
+        Yields:
+            A pinned image inspector or the borrowed operation for the live VM.
+
+        """
         try:
             async with self.condition:
-                source = await self._inspection_source_locked(timeout)
+                source = await self._inspection_source_locked(timeout, write)
         except BaseException:
             if self.state.error is not None:
                 self.lifecycle_policy.notify(SnapshotEvent.CLOSE)
@@ -638,11 +665,40 @@ class AsyncLazySession(AsyncExecutor):  # noqa: PLR0904 - public lifecycle and i
                 with suppress(Exception):
                     await self.operation.shutdown()
             raise
+        failed = False
         try:
             yield source
+        except BaseException:
+            failed = True
+            raise
         finally:
-            if isinstance(source, str):
-                await await_cleanup(self._release_inspection())
+            if isinstance(source, AsyncOperationContract):
+                errors = suppress(Exception, asyncio.CancelledError) if write and failed else nullcontext()
+                with errors:
+                    await await_cleanup(self._release_inspection())
+
+    async def upload_dir(self, source_dir: str | Path, target_dir: str) -> None:
+        """Merge a local directory's contents into an absolute guest directory.
+
+        Preserve ordinary permission bits, empty directories, and relative links
+        within the source tree. Temporary archive files live on the SDK host for
+        this call. Upload parts through the injected ``AsyncFileTransfer``
+        (``file_transfer``). See Work with sandbox files in the SDK guide for
+        applying a prepared remote archive without local staging.
+
+        Raises:
+            TypeError: A custom source reservation did not provide a live operation.
+
+        """
+        validate_live_destination(target_dir)
+        with TemporaryDirectory() as temporary:
+            archive = Path(temporary) / "directory.tar"
+            info = await run_file_io(create_directory_archive, source_dir, archive)
+            parts = directory_upload_parts(archive, info, target_dir)
+            async with self.reserve_file_source(write=True) as operation:
+                if not isinstance(operation, AsyncOperationContract):
+                    raise TypeError("writing requires a live operation")
+                await apply_archive_parts_async(operation, self.session.file_transfer, parts)
 
     async def inspect_snapshot(self, *, timeout: float | None = None) -> AsyncImageInspector:
         """Save active work and pin the resulting image for inspection.
