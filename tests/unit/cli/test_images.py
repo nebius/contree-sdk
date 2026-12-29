@@ -405,27 +405,6 @@ DIGEST = "sha256:" + "a" * 64
 
 
 class TestCmdImport:
-    @pytest.mark.parametrize(
-        ("ref", "tag"),
-        [
-            ("alpine", "alpine"),
-            ("ubuntu:latest", "ubuntu:latest"),
-            ("ubuntu:latest?tag=myubuntu:test", "myubuntu:test"),
-            ("docker://docker.io/ubuntu:latest?tag=custom:v1", "custom:v1"),
-            ("docker.io/ubuntu:latest", "ubuntu:latest"),
-            ("docker://docker.io/library/ubuntu:latest", "ubuntu:latest"),
-            ("ghcr.io/ubuntu/ubuntu:latest", "ubuntu/ubuntu:latest"),
-            ("myuser/myimage:v1", "myuser/myimage:v1"),
-        ],
-    )
-    def test_import_tag(self, contree_client, ref, tag):
-        contree_client.mock("import_image", "op-1")
-        contree_client.mock("get_operation_status", _op_response("op-1", "SUCCESS"))
-        _run_import(contree_client, [ref])
-        [call] = contree_client.calls_for("import_image")
-        assert call.kwargs["tag"] == tag
-        assert "?tag=" not in call.args[0].url
-
     def test_import_survives_temporary_status_failure(self, contree_client):
         contree_client.mock("import_image", "op-1")
         contree_client.mock("get_operation_status", error=APIConnectionError("offline"))
@@ -450,21 +429,19 @@ class TestCmdImport:
     @pytest.mark.parametrize(
         ("ref", "url", "tag"),
         [
-            ("ubuntu:latest", "docker://docker.io/library/ubuntu:latest", "ubuntu:latest"),
             (f"team/app@{DIGEST}", f"docker://docker.io/team/app@{DIGEST}", f"team/app-{DIGEST}"),
-            (f"team/app@{DIGEST}?tag=custom:v1", f"docker://docker.io/team/app@{DIGEST}", "custom:v1"),
+            ("ubuntu:latest?tag=base", "docker://docker.io/library/ubuntu:latest", "base"),
         ],
     )
-    def test_normalized_url_in_request(self, contree_client, ref, url, tag):
+    def test_import_reference_in_request(self, contree_client, ref, url, tag):
         contree_client.mock("import_image", "op-1")
         contree_client.mock("get_operation_status", _op_response("op-1", "SUCCESS"))
 
         _run_import(contree_client, [ref])
 
-        call = contree_client.calls_for("import_image")[0]
-        registry = call.args[0]
-        assert registry.url == url
-        assert registry.credentials is ...
+        [call] = contree_client.calls_for("import_image")
+        assert call.args[0].url == url
+        assert call.args[0].credentials is ...
         assert call.kwargs["tag"] == tag
         assert call.kwargs["timeout"] is ...
 

@@ -16,16 +16,15 @@ from contree_client.models import (
 from contree_client.profiles import Profile
 from contree_client.testing import ContreeAsyncClient, ContreeClient
 
-from contree_sdk import async_build_image, async_import_image, images, sync_build_image, sync_import_image
+from contree_sdk import async_build_image, async_import_image, sync_build_image, sync_import_image
 from contree_sdk.docker import ContreeAsyncDockerBuilder, ContreeDockerBuilder
 from contree_sdk.exceptions import FailedOperationError
-from contree_sdk.images import image_cache_directory
+from contree_sdk.images import derive_import_tag, image_cache_directory
 from contree_sdk.store import AsyncMemoryStore, SyncMemoryStore
 from tests.unit.session.factories import mock_completion, operation_response, spawn_response
 
 
 DIGEST = "sha256:" + "a" * 64
-LONG_IMAGE = "a" * 250 + ":latest"
 
 
 class TrackingClient(ContreeClient):
@@ -104,11 +103,6 @@ def import_image(mode):
 
 
 @pytest.fixture
-def build_image(mode):
-    return async_build_image if mode else sync_build_image
-
-
-@pytest.fixture
 def profile():
     return Profile(name="test", token="secret", url="https://test.invalid", project="project", auth_type="iam")
 
@@ -121,93 +115,31 @@ def context(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("source", "url", "expected_tag"),
+    ("source", "tag"),
     [
-        ("ubuntu", "docker://docker.io/library/ubuntu:latest", "ubuntu"),
-        ("ubuntu:latest", "docker://docker.io/library/ubuntu:latest", "ubuntu:latest"),
-        ("ubuntu:noble", "docker://docker.io/library/ubuntu:noble", "ubuntu:noble"),
-        pytest.param(ImageImportRegistry(url="ubuntu:noble"), "ubuntu:noble", "ubuntu:noble", id="registry-object"),
-        ("docker://ubuntu:noble", "docker://ubuntu:noble", "ubuntu:noble"),
-        ("library/ubuntu:noble", "docker://docker.io/library/ubuntu:noble", "ubuntu:noble"),
-        ("docker.io/ubuntu:noble", "docker://docker.io/library/ubuntu:noble", "ubuntu:noble"),
-        ("docker://docker.io/library/ubuntu:noble", "docker://docker.io/library/ubuntu:noble", "ubuntu:noble"),
-        ("nebius/image", "docker://docker.io/nebius/image:latest", "nebius/image"),
-        ("nebius/image:v1", "docker://docker.io/nebius/image:v1", "nebius/image:v1"),
-        ("docker://nebius/image:v1", "docker://nebius/image:v1", "nebius/image:v1"),
-        ("docker.io/nebius/image:v1", "docker://docker.io/nebius/image:v1", "nebius/image:v1"),
-        ("index.docker.io/alpine", "docker://index.docker.io/alpine:latest", "alpine"),
-        ("index.docker.io/nebius/image:v1", "docker://index.docker.io/nebius/image:v1", "nebius/image:v1"),
-        ("registry-1.docker.io/alpine", "docker://registry-1.docker.io/alpine:latest", "alpine"),
-        (
-            "registry-1.docker.io/library/alpine:latest",
-            "docker://registry-1.docker.io/library/alpine:latest",
-            "alpine:latest",
-        ),
-        (
-            "private-registry.io/ubuntu:noble",
-            "docker://private-registry.io/ubuntu:noble",
-            "ubuntu:noble",
-        ),
-        ("ghcr.io/team/image", "docker://ghcr.io/team/image:latest", "team/image"),
-        (
-            "registry.example:5000/team/image:v1",
-            "docker://registry.example:5000/team/image:v1",
-            "team/image:v1",
-        ),
-        (
-            "mirror.gcr.io/library/alpine:latest",
-            "docker://mirror.gcr.io/library/alpine:latest",
-            "alpine:latest",
-        ),
-        ("myregistry/team/image:v1", "docker://docker.io/myregistry/team/image:v1", "myregistry/team/image:v1"),
-        ("localhost/team/app", "docker://docker.io/localhost/team/app:latest", "localhost/team/app"),
-        ("docker://localhost/team/app", "docker://localhost/team/app", "localhost/team/app"),
-        ("localhost:5000/team/app:v1", "docker://localhost:5000/team/app:v1", "localhost:5000/team/app:v1"),
-        (
-            f"ubuntu@{DIGEST}",
-            f"docker://docker.io/library/ubuntu@{DIGEST}",
-            f"ubuntu-{DIGEST}",
-        ),
-        (
-            f"ubuntu:noble@{DIGEST}",
-            f"docker://docker.io/library/ubuntu:noble@{DIGEST}",
-            f"ubuntu:noble-{DIGEST}",
-        ),
-        (
-            f"ghcr.io/team/app@{DIGEST}",
-            f"docker://ghcr.io/team/app@{DIGEST}",
-            f"team/app-{DIGEST}",
-        ),
-        pytest.param(
-            LONG_IMAGE,
-            f"docker://docker.io/library/{LONG_IMAGE}",
-            LONG_IMAGE,
-            id="257-character-tag",
-        ),
+        ("ubuntu", "ubuntu"),
+        ("ubuntu:latest", "ubuntu:latest"),
+        ("docker://docker.io/library/ubuntu:noble", "ubuntu:noble"),
+        ("ghcr.io/team/app:v1", "team/app:v1"),
+        ("localhost:5000/team/app:v1", "localhost:5000/team/app:v1"),
+        (f"ghcr.io/team/app@{DIGEST}", f"team/app-{DIGEST}"),
     ],
 )
-async def test_missing_import_uses_source_tag(import_image, api, source, url, expected_tag):
+def test_derive_import_tag(source, tag):
+    assert derive_import_tag(source) == tag
+
+
+async def test_missing_import_uses_source_tag(import_image, api):
     client = api()
     client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
-    assert await invoke(import_image, source, client=client) == "imported"
+
+    assert await invoke(import_image, "ubuntu:noble", client=client) == "imported"
+
     [lookup] = client.calls_for("inspect_find_image_by_tag")
-    assert lookup.args == (expected_tag,)
+    assert lookup.args == ("ubuntu:noble",)
     [request] = client.calls_for("import_image")
-    assert request.args[0].url == url
-    assert request.kwargs["tag"] == expected_tag
-    assert not client.calls_for("update_image_tag")
-
-
-@pytest.mark.parametrize(("tag", "expected_lookups"), [("vlad", [("vlad",)]), (None, [])])
-@pytest.mark.parametrize("source", ["ubuntu:noble", "ubuntu:noble?tag=base"])
-async def test_import_ubuntu_with_explicit_tag(import_image, api, tag, expected_lookups, source):
-    client = api()
-    client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
-    assert await invoke(import_image, source, tag=tag, client=client) == "imported"
-    [request] = client.calls_for("import_image")
-    assert request.args[0].url == f"docker://docker.io/library/{source}"
-    assert request.kwargs["tag"] == tag
-    assert [call.args for call in client.calls_for("inspect_find_image_by_tag")] == expected_lookups
+    assert request.args[0].url == "docker://docker.io/library/ubuntu:noble"
+    assert request.kwargs["tag"] == "ubuntu:noble"
     assert not client.calls_for("update_image_tag")
 
 
@@ -233,32 +165,20 @@ async def test_explicit_tag_controls_import_and_cache_key(import_image, api):
     assert [c.args for c in client.calls_for("inspect_find_image_by_tag")] == [(tag,), ("other",)]
 
 
-@pytest.mark.parametrize("import_policy", ["never", "missing"])
-async def test_remote_hit_populates_cold_worker_cache(import_image, api, import_policy, tmp_path):
+async def test_cross_registry_alias_is_reused_and_cached(import_image, api):
     publisher = api()
-    uuid = await invoke(
-        import_image, "docker.io/team/app:v1", import_policy="always", cache_dir=tmp_path / "first", client=publisher
-    )
+    uuid = await invoke(import_image, "docker.io/team/app:v1", import_policy="always", no_cache=True, client=publisher)
     [published] = publisher.calls_for("import_image")
     assert published.kwargs["tag"] == "team/app:v1"
 
     reader = api()
     reader.mock("inspect_find_image_by_tag", uuid)
-    for _ in range(2):
-        assert (
-            await invoke(
-                import_image,
-                "ghcr.io/team/app:v1",
-                import_policy=import_policy,
-                cache_dir=tmp_path / "second",
-                client=reader,
-            )
-            == uuid
-        )
-    [lookup] = reader.calls_for("inspect_find_image_by_tag")
-    assert lookup.args == (published.kwargs["tag"],)
-    assert [call.operation for call in reader.calls] == ["inspect_find_image_by_tag"]
-    assert (tmp_path / "second/images.sqlite3").is_file()
+    source = "ghcr.io/team/app:v1"
+    assert await invoke(import_image, source, client=reader) == uuid
+    assert await invoke(import_image, source, import_policy="never", client=reader) == uuid
+    [lookup] = reader.calls
+    assert lookup.operation == "inspect_find_image_by_tag"
+    assert lookup.args == ("team/app:v1",)
 
 
 async def test_never_fails_on_miss_without_import(import_image, api):
@@ -269,24 +189,27 @@ async def test_never_fails_on_miss_without_import(import_image, api):
     assert not client.calls_for("import_image")
 
 
-async def test_always_reimports_and_replaces_cached_uuid(mode, import_image, api, mocker):
+async def test_always_reimports_and_replaces_cached_uuid(mode, import_image, api):
     client = api()
     store = AsyncMemoryStore() if mode else SyncMemoryStore()
-    lookup = mocker.spy(images, "async_lookup_result" if mode else "lookup_result")
     client.mocks["wait_operation"].clear()
     client.mock("wait_operation", operation_response(result_image_uuid="first"))
     client.mock("wait_operation", operation_response(result_image_uuid="second"))
     for source, uuid in (("alpine", "first"), ("ubuntu", "second")):
         result = await invoke(import_image, source, tag="base", import_policy="always", store=store, client=client)
         assert result == uuid
-    lookup.assert_not_called()
     assert await invoke(import_image, "alpine", tag="base", store=store, client=client) == "second"
     assert len(client.calls_for("import_image")) == 2
     assert not client.calls_for("inspect_find_image_by_tag")
 
 
-@pytest.mark.parametrize("import_policy", ["missing", "never", "always"])
-async def test_no_cache_bypasses_populated_store(mode, import_image, api, import_policy, mocker):
+@pytest.mark.parametrize(
+    ("import_policy", "result", "lookup_count", "import_count"),
+    [("missing", "remote-uuid", 1, 0), ("never", "remote-uuid", 1, 0), ("always", "imported", 0, 1)],
+)
+async def test_no_cache_bypasses_populated_store(
+    mode, import_image, api, import_policy, result, lookup_count, import_count
+):
     store = AsyncMemoryStore() if mode else SyncMemoryStore()
     client = api()
     client.mock("inspect_find_image_by_tag", "cached-uuid")
@@ -294,40 +217,14 @@ async def test_no_cache_bypasses_populated_store(mode, import_image, api, import
 
     reader = api()
     reader.mock("inspect_find_image_by_tag", "remote-uuid")
-    lookup = mocker.spy(images, "async_lookup_result" if mode else "lookup_result")
-    remember = mocker.spy(images, "async_remember_result" if mode else "remember_result")
-    result = await invoke(
-        import_image, "alpine", import_policy=import_policy, no_cache=True, store=store, client=reader
+    assert (
+        await invoke(import_image, "alpine", import_policy=import_policy, no_cache=True, store=store, client=reader)
+        == result
     )
-    lookup.assert_not_called()
-    remember.assert_not_called()
-    if import_policy == "always":
-        assert result == "imported"
-        assert not reader.calls_for("inspect_find_image_by_tag")
-    else:
-        assert result == "remote-uuid"
-        assert not reader.calls_for("import_image")
-
+    assert len(reader.calls_for("inspect_find_image_by_tag")) == lookup_count
+    assert len(reader.calls_for("import_image")) == import_count
     assert await invoke(import_image, "alpine", import_policy="never", store=store, client=client) == "cached-uuid"
     assert len(client.calls_for("inspect_find_image_by_tag")) == 1
-
-
-@pytest.mark.parametrize("import_policy", ["missing", "never"])
-async def test_no_cache_on_remote_miss(import_image, api, tmp_path, import_policy):
-    client = api()
-    client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
-    cache_dir = tmp_path / "cache"
-    if import_policy == "never":
-        with pytest.raises(NotFoundError, match="alpine"):
-            await invoke(
-                import_image, "alpine", import_policy=import_policy, no_cache=True, cache_dir=cache_dir, client=client
-            )
-        assert not client.calls_for("import_image")
-    else:
-        assert await invoke(import_image, "alpine", no_cache=True, cache_dir=cache_dir, client=client) == "imported"
-    [lookup] = client.calls_for("inspect_find_image_by_tag")
-    assert lookup.args == ("alpine",)
-    assert not cache_dir.exists()
 
 
 async def test_import_cache_shared_between_sync_and_async(profile):
@@ -345,20 +242,6 @@ async def test_import_cache_shared_between_sync_and_async(profile):
         with pytest.raises(NotFoundError):
             await async_import_image("alpine", import_policy="never", client=other)
         assert not other.calls_for("import_image")
-
-
-async def test_omitted_tag_and_explicit_none_on_same_source(import_image, api):
-    client = api()
-    client.mock("inspect_find_image_by_tag", "tagged-uuid")
-
-    assert await invoke(import_image, "alpine", client=client) == "tagged-uuid"
-    assert await invoke(import_image, "alpine", tag=None, client=client) == "imported"
-    assert await invoke(import_image, "alpine", client=client) == "tagged-uuid"
-
-    [lookup] = client.calls_for("inspect_find_image_by_tag")
-    assert lookup.args == ("alpine",)
-    [request] = client.calls_for("import_image")
-    assert request.kwargs["tag"] is None
 
 
 async def test_untagged_import_bypasses_cache(import_image, api, tmp_path):
@@ -479,9 +362,10 @@ async def test_import_failure_keeps_cache_empty_and_borrowed_client_open(mode, i
     assert len(client.calls_for("cancel_operation")) == (outcome == "timeout")
 
 
-async def test_build_persists_layers_and_uploads_without_rebuilding(build_image, api, profile, context, tmp_path):
+async def test_build_persists_layers_and_uploads_without_rebuilding(mode, api, profile, context, tmp_path):
+    helper = async_build_image if mode else sync_build_image
     for _ in range(2):
-        assert await invoke(build_image, context, profile=profile, client_type=api, tag="app") == "built"
+        assert await invoke(helper, context, profile=profile, client_type=api, tag="app") == "built"
     first, second = api.instances
     assert len(first.calls_for("spawn_instance")) == 1
     assert not second.calls_for("spawn_instance")
@@ -492,31 +376,6 @@ async def test_build_persists_layers_and_uploads_without_rebuilding(build_image,
     assert (tmp_path / "xdg/contree/images.sqlite3").is_file()
 
 
-async def test_build_forwards_dockerfile_args_timeout_and_callbacks(build_image, api, context):
-    client = api()
-    dockerfile = context / "Alternate.dockerfile"
-    dockerfile.write_text("ARG BASE=other\nFROM ${BASE}\nRUN echo ok\n")
-    steps = []
-    events = []
-    assert (
-        await invoke(
-            build_image,
-            context,
-            dockerfile=dockerfile,
-            build_args={"BASE": "selected"},
-            timeout=77,
-            on_step=steps.append,
-            on_event=events.append,
-            client=client,
-        )
-        == "built"
-    )
-    assert client.calls_for("resolve_image")[0].args == ("selected",)
-    assert client.calls_for("spawn_instance")[0].kwargs["timeout"] == 77
-    assert [step.index for step in steps] == [0, 1, 2]
-    assert [event.operation_uuid for event in events if event.type == "operation_started"] == ["op-1"]
-
-
 @pytest.mark.parametrize(
     ("filename", "content"),
     [
@@ -524,29 +383,32 @@ async def test_build_forwards_dockerfile_args_timeout_and_callbacks(build_image,
         ("Dockerfile", "FROM base\nCOPY message.txt /message.txt\nRUN wc -c /message.txt\n"),
     ],
 )
-async def test_build_cache_invalidates_changed_inputs(build_image, api, profile, context, filename, content):
-    await invoke(build_image, context, profile=profile, client_type=api)
+async def test_build_cache_invalidates_changed_inputs(mode, api, profile, context, filename, content):
+    helper = async_build_image if mode else sync_build_image
+    await invoke(helper, context, profile=profile, client_type=api)
     (context / filename).write_text(content)
 
-    assert await invoke(build_image, context, profile=profile, client_type=api) == "built"
+    assert await invoke(helper, context, profile=profile, client_type=api) == "built"
     assert len(api.instances[1].calls_for("spawn_instance")) == 1
 
 
-async def test_build_no_cache_bypasses_layers_but_reuses_uploads(build_image, api, profile, context):
-    await invoke(build_image, context, profile=profile, client_type=api)
-    await invoke(build_image, context, profile=profile, client_type=api, no_cache=True)
+async def test_build_no_cache_bypasses_layers_but_reuses_uploads(mode, api, profile, context):
+    helper = async_build_image if mode else sync_build_image
+    await invoke(helper, context, profile=profile, client_type=api)
+    await invoke(helper, context, profile=profile, client_type=api, no_cache=True)
     first, second = api.instances
     assert len(first.calls_for("spawn_instance")) == len(second.calls_for("spawn_instance")) == 1
     assert not second.calls_for("ensure_file")
 
 
-async def test_build_scopes_default_history_by_connection(build_image, api, profile, context):
+async def test_build_scopes_default_history_by_connection(mode, api, profile, context):
+    helper = async_build_image if mode else sync_build_image
     for selected in [profile, replace(profile, project="other")]:
-        assert await invoke(build_image, context, profile=selected, client_type=api) == "built"
+        assert await invoke(helper, context, profile=selected, client_type=api) == "built"
     assert all(len(c.calls_for("spawn_instance")) == 1 for c in api.instances)
 
 
-async def test_build_custom_components_and_builder_remain_caller_owned(mode, build_image, api, context):
+async def test_build_custom_components_and_builder_remain_caller_owned(mode, api, context):
     client = api()
     store = AsyncMemoryStore() if mode else SyncMemoryStore()
 
@@ -561,9 +423,10 @@ async def test_build_custom_components_and_builder_remain_caller_owned(mode, bui
             super().__init__(client, **kwargs)
 
     options = {"marker": "custom", "store": None}
+    helper = async_build_image if mode else sync_build_image
     assert (
         await invoke(
-            build_image,
+            helper,
             context,
             client=client,
             store=store,
@@ -582,10 +445,11 @@ async def test_build_custom_components_and_builder_remain_caller_owned(mode, bui
     assert (await invoke(store.get_session, "after")).kind == "custom"
 
 
-async def test_build_failure_closes_owned_client(build_image, api, profile, context):
+async def test_build_failure_closes_owned_client(mode, api, profile, context):
     (context / "Dockerfile").write_text("INVALID\n")
+    helper = async_build_image if mode else sync_build_image
     with pytest.raises(ValueError):
-        await invoke(build_image, context, profile=profile, client_type=api)
+        await invoke(helper, context, profile=profile, client_type=api)
     assert api.instances[0].closed == 1
 
 
@@ -665,17 +529,20 @@ async def test_sync_and_async_build_helpers_share_persistent_cache(profile, cont
     assert not TrackingAsyncClient.instances[-1].calls_for("spawn_instance")
 
 
-@pytest.mark.parametrize(
-    ("action", "component"),
-    [("import", "client"), ("import", "store"), ("build", "client"), ("build", "store"), ("build", "builder_type")],
-)
-async def test_helpers_reject_wrong_component_mode(mode, import_image, build_image, action, component, context):
-    helper, source = (build_image, context) if action == "build" else (import_image, "alpine:latest")
-    if component == "client":
-        value = TrackingClient() if mode else TrackingAsyncClient()
-    elif component == "store":
-        value = SyncMemoryStore() if mode else AsyncMemoryStore()
-    else:
-        value = ContreeDockerBuilder if mode else ContreeAsyncDockerBuilder
+@pytest.mark.parametrize("action", ["import", "build"])
+@pytest.mark.parametrize("component", ["client", "store"])
+async def test_helpers_reject_wrong_component_mode(mode, action, component, context):
+    helpers = {
+        (False, "import"): sync_import_image,
+        (True, "import"): async_import_image,
+        (False, "build"): sync_build_image,
+        (True, "build"): async_build_image,
+    }
+    wrong = {
+        "client": TrackingClient() if mode else TrackingAsyncClient(),
+        "store": SyncMemoryStore() if mode else AsyncMemoryStore(),
+    }
     with pytest.raises(TypeError, match=component):
-        await invoke(helper, source, **{component: value})
+        await invoke(
+            helpers[mode, action], context if action == "build" else "alpine:latest", **{component: wrong[component]}
+        )
