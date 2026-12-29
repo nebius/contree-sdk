@@ -4,12 +4,11 @@ icon: layer-group
 
 # Import a Docker image
 
-## Import and run a command
+Use `sync_import_image` or `async_import_image` to import or reuse a registry
+image. Both return a ConTree image UUID you can pass to `create_sandbox_session`.
 
 {ref}`Configure your ConTree connection <sandbox-connection>` and choose an
 image from a registry the server can reach.
-
-Use `sync_import_image` in synchronous code or `async_import_image` in async code.
 
 ::::{tab} Sync
 
