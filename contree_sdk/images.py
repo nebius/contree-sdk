@@ -206,7 +206,14 @@ def sync_import_image(  # noqa: PLR0913 - explicit connection and import options
         if image_uuid is None:
             image_uuid = _sync_import_image_and_wait(active_client, registry, import_tag, timeout)
         if active_store is not None:
-            remember_result(active_store, namespace, import_tag, {"image_uuid": image_uuid}, ttl=cache_ttl)
+            remember_result(
+                active_store,
+                namespace,
+                import_tag,
+                {"image_uuid": image_uuid},
+                ttl=cache_ttl,
+                order_after_existing=True,
+            )
         return image_uuid
 
 
@@ -312,7 +319,14 @@ async def async_import_image(  # noqa: PLR0913 - explicit connection and import 
         if image_uuid is None:
             image_uuid = await _async_import_image_and_wait(active_client, registry, import_tag, timeout)
         if active_store is not None:
-            await async_remember_result(active_store, namespace, import_tag, {"image_uuid": image_uuid}, ttl=cache_ttl)
+            await async_remember_result(
+                active_store,
+                namespace,
+                import_tag,
+                {"image_uuid": image_uuid},
+                ttl=cache_ttl,
+                order_after_existing=True,
+            )
         return image_uuid
 
 

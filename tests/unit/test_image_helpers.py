@@ -3,6 +3,7 @@ import inspect
 import time
 from dataclasses import replace
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from contree_client.exceptions import APIConnectionError, NotFoundError, PermissionDeniedError
@@ -205,14 +206,16 @@ async def test_never_fails_on_miss_without_import(import_image, api):
     assert not client.calls_for("import_image")
 
 
-async def test_always_reimports_and_replaces_cached_uuid(mode, import_image, api):
+async def test_always_reimports_and_replaces_cached_uuid(mode, import_image, api, mocker):
+    mocker.patch("contree_sdk.reuse.time.time", return_value=100)
+    mocker.patch("contree_sdk.store.tree.uuid4", side_effect=[UUID(int=2), UUID(int=1)])
     client = api()
     store = AsyncMemoryStore() if mode else SyncMemoryStore()
     client.mocks["wait_operation"].clear()
     client.mock("wait_operation", operation_response(result_image_uuid="first"))
     client.mock("wait_operation", operation_response(result_image_uuid="second"))
-    for source, uuid in (("alpine", "first"), ("ubuntu", "second")):
-        result = await invoke(import_image, source, tag="base", import_policy="always", store=store, client=client)
+    for uuid in ("first", "second"):
+        result = await invoke(import_image, "alpine", tag="base", import_policy="always", store=store, client=client)
         assert result == uuid
     assert await invoke(import_image, "alpine", tag="base", store=store, client=client) == "second"
     assert len(client.calls_for("import_image")) == 2
