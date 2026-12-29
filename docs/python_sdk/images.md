@@ -9,6 +9,8 @@ icon: layer-group
 {ref}`Configure your ConTree connection <sandbox-connection>` and choose an
 image from a registry the server can reach.
 
+Use `sync_import_image` in synchronous code or `async_import_image` in async code.
+
 ::::{tab} Sync
 
 <!--
