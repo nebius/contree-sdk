@@ -9,17 +9,10 @@ from contree_client.exceptions import APIConnectionError
 from contree_client.models import Image, OperationResponse
 
 from contree_sdk.cli import CLIENT, FORMATTER
-from contree_sdk.cli.commands.images import (
-    LIMIT_DEFAULT,
-    ImagesArgs,
-    ImportArgs,
-    cmd_images,
-    cmd_import,
-    expand_braces,
-    normalize_registry_url,
-)
+from contree_sdk.cli.commands.images import LIMIT_DEFAULT, ImagesArgs, ImportArgs, cmd_images, cmd_import, expand_braces
 from contree_sdk.cli.output import CSVFormatter, JSONFormatter, TableFormatter
 from contree_sdk.cli.types import parse_interval
+from contree_sdk.docker.references import normalize_registry_url
 from tests.unit.cli.conftest import ContreeTestClient
 
 

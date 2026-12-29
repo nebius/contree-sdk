@@ -23,17 +23,17 @@ from contree_client.types import ContreeAsyncClient, ContreeSyncClient
 from contree_sdk.connection import ConnectionConfig, owned_resources, owned_resources_async
 from contree_sdk.docker import BuildEvent, BuildStepEvent, ContreeAsyncDockerBuilder, ContreeDockerBuilder
 from contree_sdk.docker.context import BUILD_TIMEOUT_DEFAULT
-from contree_sdk.docker.kw_from import normalize_registry_url
 from contree_sdk.docker.parser import make_session_key
+from contree_sdk.docker.references import normalize_registry_url
 from contree_sdk.exceptions import FailedOperationError
 from contree_sdk.reuse import async_lookup_result, async_remember_result, lookup_result, remember_result
 from contree_sdk.scope import StoreScope
 from contree_sdk.session.cleanup import await_cleanup
 from contree_sdk.store import AsyncSQLiteStore, AsyncStore, SyncSQLiteStore, SyncStore
-from contree_sdk.store.ttl import expiration
+from contree_sdk.store.ttl import validate_ttl
 
 
-PullPolicy = Literal["always", "never", "missing"]
+ImportPolicy = Literal["always", "never", "missing"]
 IMPORT_CACHE_TTL = 3600
 
 
@@ -53,34 +53,23 @@ def image_cache_directory(cache_dir: str | Path | None = None) -> Path:
     return root / "contree"
 
 
-def split_import_reference(ref: str) -> tuple[str, str]:
-    """Split an image reference using the CLI import naming rules.
-
-    An explicit ``ref?tag=VALUE`` gives ``(ref, VALUE)``. Otherwise, strip the
-    scheme and registry host, keep the namespace and image, and replace ``@`` with ``-``.
-
-    - ``docker://docker.io/library/ubuntu:latest`` → ``ubuntu:latest``
-    - ``docker://docker.io/nimlang/nim:latest`` → ``nimlang/nim:latest``
-    - ``docker://ghcr.io/owner/image:tag`` → ``owner/image:tag``
-    - ``ubuntu:latest`` → ``ubuntu:latest``
+def derive_import_tag(ref: str) -> str:
+    """Derive a ConTree tag from a registry reference.
 
     Returns:
-        The source without the optional `?tag=` suffix and the resulting ConTree tag.
+        The reference without the Docker scheme, a dotted registry host, or
+        a leading `library/`. The source tag is preserved, and digest
+        references use `-` in place of `@`.
 
     """
-    source, separator, explicit_tag = ref.partition("?tag=")
-    if separator:
-        return source, explicit_tag
-    name = source.removeprefix("docker://")
-    # Treat the first path segment as a registry host if it contains a dot.
+    name = ref.removeprefix("docker://")
     host, slash, path = name.partition("/")
     if slash and "." in host:
         name = path
-    # Strip the default Docker Hub namespace wherever a leading "library/" occurs.
-    return source, name.removeprefix("library/").replace("@", "-")
+    return name.removeprefix("library/").replace("@", "-")
 
 
-def _registry(source: str | ImageImportRegistry) -> ImageImportRegistry:
+def _registry_request_from_source(source: str | ImageImportRegistry) -> ImageImportRegistry:
     if isinstance(source, ImageImportRegistry):
         return source
     if not source.strip():
@@ -88,23 +77,23 @@ def _registry(source: str | ImageImportRegistry) -> ImageImportRegistry:
     return ImageImportRegistry(url=normalize_registry_url(source))
 
 
-def _prepare_import(
-    source: str | ImageImportRegistry, tag: str | EllipsisType | None, pull: PullPolicy, timeout: int
+def _prepare_image_import(
+    source: str | ImageImportRegistry, tag: str | EllipsisType | None, import_policy: ImportPolicy, timeout: int
 ) -> tuple[ImageImportRegistry, str | None]:
-    if pull not in {"always", "never", "missing"}:
-        raise ValueError("pull must be 'always', 'never' or 'missing'")
+    if import_policy not in {"always", "never", "missing"}:
+        raise ValueError("import_policy must be 'always', 'never' or 'missing'")
     if timeout <= 0:
         raise ValueError("timeout must be positive")
-    registry = _registry(source)
-    if pull == "never" and tag is None:
-        raise NotFoundError(404, "Cannot look up an image with tag=None and pull='never'")
+    registry = _registry_request_from_source(source)
+    if import_policy == "never" and tag is None:
+        raise NotFoundError(404, "Cannot look up an image with tag=None and import_policy='never'")
     if tag is ...:
         ref = source if isinstance(source, str) else source.url
-        _, tag = split_import_reference(ref)
+        tag = derive_import_tag(ref)
     return registry, tag
 
 
-def _import_result(operation_id: str, response: OperationResponse) -> str:
+def _require_imported_image_uuid(operation_id: str, response: OperationResponse) -> str:
     if (
         response.status != OperationStatus.SUCCESS
         or not isinstance(response.result_image_uuid, str)
@@ -115,7 +104,7 @@ def _import_result(operation_id: str, response: OperationResponse) -> str:
     return response.result_image_uuid
 
 
-def sync_import_registry(
+def _sync_import_image_and_wait(
     client: ContreeSyncClient, registry: ImageImportRegistry, tag: str | None, timeout: int
 ) -> str:
     operation_id = client.import_image(registry, tag=tag, timeout=timeout)
@@ -125,7 +114,7 @@ def sync_import_registry(
         with suppress(Exception):
             client.cancel_operation(operation_id)
         raise
-    return _import_result(operation_id, response)
+    return _require_imported_image_uuid(operation_id, response)
 
 
 def sync_import_image(  # noqa: PLR0913 - explicit connection and import options
@@ -133,7 +122,7 @@ def sync_import_image(  # noqa: PLR0913 - explicit connection and import options
     *,
     tag: str | EllipsisType | None = ...,
     timeout: int = 300,
-    pull: PullPolicy = "missing",
+    import_policy: ImportPolicy = "missing",
     no_cache: bool = False,
     store: SyncStore | None = None,
     cache_dir: str | Path | None = None,
@@ -150,19 +139,19 @@ def sync_import_image(  # noqa: PLR0913 - explicit connection and import options
 ) -> str:
     """Reuse or import a ConTree image and return its UUID.
 
-    ``pull="missing"`` (default) looks up the tag in the local cache, then in ConTree.
+    ``import_policy="missing"`` (default) looks up the tag in the local cache, then in ConTree.
     It imports the image if both lookups miss. ``"always"`` imports on every call.
     ``"never"`` raises ``NotFoundError`` if both lookups miss.
     Pass ``no_cache=True`` to skip reading and writing the Store for this call.
 
-    Omit ``tag`` to use the CLI import name or pass a string to choose the tag.
+    Omit ``tag`` or pass ``...`` to derive a tag from the source. A string selects an exact tag.
     With ``tag=None``, ``"missing"`` and ``"always"`` import without a tag or cache entry.
     ``"never"`` raises ``NotFoundError`` immediately. Supply private registry credentials
     through ``ImageImportRegistry``.
 
     The default cache stores UUIDs for one hour in ``images.sqlite3`` under the XDG
     cache directory. Set ``cache_dir`` to change the directory or pass a ``SyncStore``
-    via ``store`` to use another backend. See the example in :doc:`/python_sdk/images`.
+    via ``store`` to use another backend. See :ref:`image-import-cache`.
 
     Timeout or interruption after submission requests cancellation of the import operation.
     Import failure or a missing result image raises FailedOperationError.
@@ -171,12 +160,12 @@ def sync_import_image(  # noqa: PLR0913 - explicit connection and import options
         The ConTree image UUID.
 
     Raises:
-        TypeError: A supplied Store uses the wrong execution mode.
-        NotFoundError: The image is missing and ``pull="never"``.
+        TypeError: The supplied store does not implement SyncStore.
+        NotFoundError: The image is missing and ``import_policy="never"``.
 
     """
-    registry, import_tag = _prepare_import(source, tag, pull, timeout)
-    expiration(cache_ttl, 0)
+    registry, import_tag = _prepare_image_import(source, tag, import_policy, timeout)
+    validate_ttl(cache_ttl)
     if store is not None and not isinstance(store, SyncStore):
         raise TypeError("store must implement SyncStore")
     connection = ConnectionConfig(
@@ -193,31 +182,35 @@ def sync_import_image(  # noqa: PLR0913 - explicit connection and import options
     with owned_resources() as stack:
         active_client = connection.open_sync(stack)
         if import_tag is None:
-            return sync_import_registry(active_client, registry, None, timeout)
-        active_store = None if no_cache else store
-        if active_store is None and not no_cache:
+            return _sync_import_image_and_wait(active_client, registry, None, timeout)
+        if no_cache:
+            active_store = None
+        elif store is not None:
+            active_store = store
+        else:
             active_store = SyncSQLiteStore(image_cache_directory(cache_dir) / "images.sqlite3")
             stack.callback(active_store.close)
         if active_store is not None:
             namespace = StoreScope.from_client(active_client).namespace("image-import-tag")
-            if pull != "always":
+
+        image_uuid = None
+        if import_policy != "always":
+            if active_store is not None:
                 record = lookup_result(active_store, namespace, import_tag)
                 if record and isinstance(cached := record.get("image_uuid"), str):
                     return cached
-        image_uuid = None
-        if pull != "always":
             with suppress(NotFoundError):
                 image_uuid = active_client.inspect_find_image_by_tag(import_tag)
-            if pull == "never" and image_uuid is None:
+            if import_policy == "never" and image_uuid is None:
                 raise NotFoundError(404, f"No cached or tagged image for {import_tag!r}")
         if image_uuid is None:
-            image_uuid = sync_import_registry(active_client, registry, import_tag, timeout)
+            image_uuid = _sync_import_image_and_wait(active_client, registry, import_tag, timeout)
         if active_store is not None:
             remember_result(active_store, namespace, import_tag, {"image_uuid": image_uuid}, ttl=cache_ttl)
         return image_uuid
 
 
-async def async_import_registry(
+async def _async_import_image_and_wait(
     client: ContreeAsyncClient, registry: ImageImportRegistry, tag: str | None, timeout: int
 ) -> str:
     operation_id = await client.import_image(registry, tag=tag, timeout=timeout)
@@ -227,7 +220,7 @@ async def async_import_registry(
         with suppress(Exception, asyncio.CancelledError):
             await await_cleanup(client.cancel_operation(operation_id))
         raise
-    return _import_result(operation_id, response)
+    return _require_imported_image_uuid(operation_id, response)
 
 
 async def async_import_image(  # noqa: PLR0913 - explicit connection and import options
@@ -235,7 +228,7 @@ async def async_import_image(  # noqa: PLR0913 - explicit connection and import 
     *,
     tag: str | EllipsisType | None = ...,
     timeout: int = 300,
-    pull: PullPolicy = "missing",
+    import_policy: ImportPolicy = "missing",
     no_cache: bool = False,
     store: AsyncStore | None = None,
     cache_dir: str | Path | None = None,
@@ -252,19 +245,19 @@ async def async_import_image(  # noqa: PLR0913 - explicit connection and import 
 ) -> str:
     """Reuse or import a ConTree image and return its UUID.
 
-    ``pull="missing"`` (default) looks up the tag in the local cache, then in ConTree.
+    ``import_policy="missing"`` (default) looks up the tag in the local cache, then in ConTree.
     It imports the image if both lookups miss. ``"always"`` imports on every call.
     ``"never"`` raises ``NotFoundError`` if both lookups miss.
     Pass ``no_cache=True`` to skip reading and writing the Store for this call.
 
-    Omit ``tag`` to use the CLI import name or pass a string to choose the tag.
+    Omit ``tag`` or pass ``...`` to derive a tag from the source. A string selects an exact tag.
     With ``tag=None``, ``"missing"`` and ``"always"`` import without a tag or cache entry.
     ``"never"`` raises ``NotFoundError`` immediately. Supply private registry credentials
     through ``ImageImportRegistry``.
 
     The default cache stores UUIDs for one hour in ``images.sqlite3`` under the XDG
     cache directory. Set ``cache_dir`` to change the directory or pass an ``AsyncStore``
-    via ``store`` to use another backend. See the example in :doc:`/python_sdk/images`.
+    via ``store`` to use another backend. See :ref:`image-import-cache`.
 
     Timeout or interruption after submission requests cancellation of the import operation.
     Import failure or a missing result image raises FailedOperationError.
@@ -273,12 +266,12 @@ async def async_import_image(  # noqa: PLR0913 - explicit connection and import 
         The ConTree image UUID.
 
     Raises:
-        TypeError: A supplied Store uses the wrong execution mode.
-        NotFoundError: The image is missing and ``pull="never"``.
+        TypeError: The supplied store does not implement AsyncStore.
+        NotFoundError: The image is missing and ``import_policy="never"``.
 
     """
-    registry, import_tag = _prepare_import(source, tag, pull, timeout)
-    expiration(cache_ttl, 0)
+    registry, import_tag = _prepare_image_import(source, tag, import_policy, timeout)
+    validate_ttl(cache_ttl)
     if store is not None and not isinstance(store, AsyncStore):
         raise TypeError("store must implement AsyncStore")
     connection = ConnectionConfig(
@@ -295,25 +288,29 @@ async def async_import_image(  # noqa: PLR0913 - explicit connection and import 
     async with owned_resources_async() as stack:
         active_client = await connection.open_async(stack)
         if import_tag is None:
-            return await async_import_registry(active_client, registry, None, timeout)
-        active_store = None if no_cache else store
-        if active_store is None and not no_cache:
+            return await _async_import_image_and_wait(active_client, registry, None, timeout)
+        if no_cache:
+            active_store = None
+        elif store is not None:
+            active_store = store
+        else:
             active_store = AsyncSQLiteStore(image_cache_directory(cache_dir) / "images.sqlite3")
             stack.push_async_callback(active_store.close)
         if active_store is not None:
             namespace = StoreScope.from_client(active_client).namespace("image-import-tag")
-            if pull != "always":
+
+        image_uuid = None
+        if import_policy != "always":
+            if active_store is not None:
                 record = await async_lookup_result(active_store, namespace, import_tag)
                 if record and isinstance(cached := record.get("image_uuid"), str):
                     return cached
-        image_uuid = None
-        if pull != "always":
             with suppress(NotFoundError):
                 image_uuid = await active_client.inspect_find_image_by_tag(import_tag)
-            if pull == "never" and image_uuid is None:
-                raise NotFoundError(404, f"No cached or tagged image for {import_tag!r} (pull='never')")
+            if import_policy == "never" and image_uuid is None:
+                raise NotFoundError(404, f"No cached or tagged image for {import_tag!r}")
         if image_uuid is None:
-            image_uuid = await async_import_registry(active_client, registry, import_tag, timeout)
+            image_uuid = await _async_import_image_and_wait(active_client, registry, import_tag, timeout)
         if active_store is not None:
             await async_remember_result(active_store, namespace, import_tag, {"image_uuid": image_uuid}, ttl=cache_ttl)
         return image_uuid

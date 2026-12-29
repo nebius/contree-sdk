@@ -22,8 +22,8 @@ from contree_client.models import TERMINAL_STATUSES, ImageImportRegistry, ImageI
 from contree_sdk.cli import CLIENT, FORMATTER, ArgumentsProtocol, SetupResult
 from contree_sdk.cli.client import DEFAULT_RETRY
 from contree_sdk.cli.types import FLAGS, ArgumentsFormatter, parse_interval, positive_int
-from contree_sdk.docker.kw_from import normalize_registry_url
-from contree_sdk.images import split_import_reference
+from contree_sdk.docker.references import normalize_registry_url
+from contree_sdk.images import derive_import_tag
 
 
 logger = logging.getLogger(__name__)
@@ -268,7 +268,8 @@ def cmd_import(args: ImportArgs) -> int | None:
     imports: list[tuple[str, str]] = []  # (url, tag)
     for ref in args.refs:
         for expanded in expand_braces(ref):
-            base, tag = split_import_reference(expanded)
+            base, separator, explicit_tag = expanded.partition("?tag=")
+            tag = explicit_tag if separator else derive_import_tag(base)
             url = normalize_registry_url(base)
             logger.info(
                 "Starting import %s with tag %s and %s",

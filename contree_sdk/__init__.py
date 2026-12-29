@@ -1,6 +1,6 @@
 from contree_sdk.connection import profile_from_args
 from contree_sdk.execution import AsyncExecutor, OperationContext, RunRequest, SyncExecutor
-from contree_sdk.images import async_build_image, async_import_image, sync_build_image, sync_import_image
+from contree_sdk.images import ImportPolicy, async_build_image, async_import_image, sync_build_image, sync_import_image
 from contree_sdk.inspection import AsyncImageInspector, ImageInspector
 from contree_sdk.sandbox import (
     SandboxSessionContext,
@@ -21,6 +21,7 @@ __all__ = [
     "ContreeAsyncSession",
     "ContreeSession",
     "ImageInspector",
+    "ImportPolicy",
     "LazySession",
     "OperationContext",
     "RunRequest",

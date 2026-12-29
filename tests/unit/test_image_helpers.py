@@ -127,7 +127,6 @@ def context(tmp_path):
         ("ubuntu:latest", "docker://docker.io/library/ubuntu:latest", "ubuntu:latest"),
         ("ubuntu:noble", "docker://docker.io/library/ubuntu:noble", "ubuntu:noble"),
         pytest.param(ImageImportRegistry(url="ubuntu:noble"), "ubuntu:noble", "ubuntu:noble", id="registry-object"),
-        ("ubuntu:noble?tag=base", "docker://docker.io/library/ubuntu:noble?tag=base", "base"),
         ("docker://ubuntu:noble", "docker://ubuntu:noble", "ubuntu:noble"),
         ("library/ubuntu:noble", "docker://docker.io/library/ubuntu:noble", "ubuntu:noble"),
         ("docker.io/ubuntu:noble", "docker://docker.io/library/ubuntu:noble", "ubuntu:noble"),
@@ -228,17 +227,17 @@ async def test_explicit_tag_controls_import_and_cache_key(import_image, api):
     assert wait.args == ("import-1",)
     assert wait.kwargs["timeout"] == 17
     rotated = replace(source, credentials=ImageImportRegistryCredentials(username="user", password="new-secret"))
-    assert await invoke(import_image, rotated, tag=tag, client=client, pull="never") == "imported"
+    assert await invoke(import_image, rotated, tag=tag, client=client, import_policy="never") == "imported"
     with pytest.raises(NotFoundError):
-        await invoke(import_image, source, tag="other", client=client, pull="never")
+        await invoke(import_image, source, tag="other", client=client, import_policy="never")
     assert [c.args for c in client.calls_for("inspect_find_image_by_tag")] == [(tag,), ("other",)]
 
 
-@pytest.mark.parametrize("pull", ["never", "missing"])
-async def test_remote_hit_populates_cold_worker_cache(import_image, api, pull, tmp_path):
+@pytest.mark.parametrize("import_policy", ["never", "missing"])
+async def test_remote_hit_populates_cold_worker_cache(import_image, api, import_policy, tmp_path):
     publisher = api()
     uuid = await invoke(
-        import_image, "docker.io/team/app:v1", pull="always", cache_dir=tmp_path / "first", client=publisher
+        import_image, "docker.io/team/app:v1", import_policy="always", cache_dir=tmp_path / "first", client=publisher
     )
     [published] = publisher.calls_for("import_image")
     assert published.kwargs["tag"] == "team/app:v1"
@@ -247,7 +246,13 @@ async def test_remote_hit_populates_cold_worker_cache(import_image, api, pull, t
     reader.mock("inspect_find_image_by_tag", uuid)
     for _ in range(2):
         assert (
-            await invoke(import_image, "ghcr.io/team/app:v1", pull=pull, cache_dir=tmp_path / "second", client=reader)
+            await invoke(
+                import_image,
+                "ghcr.io/team/app:v1",
+                import_policy=import_policy,
+                cache_dir=tmp_path / "second",
+                client=reader,
+            )
             == uuid
         )
     [lookup] = reader.calls_for("inspect_find_image_by_tag")
@@ -260,7 +265,7 @@ async def test_never_fails_on_miss_without_import(import_image, api):
     client = api()
     client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
     with pytest.raises(NotFoundError, match="alpine"):
-        await invoke(import_image, "alpine", pull="never", client=client)
+        await invoke(import_image, "alpine", import_policy="never", client=client)
     assert not client.calls_for("import_image")
 
 
@@ -272,7 +277,7 @@ async def test_always_reimports_and_replaces_cached_uuid(mode, import_image, api
     client.mock("wait_operation", operation_response(result_image_uuid="first"))
     client.mock("wait_operation", operation_response(result_image_uuid="second"))
     for source, uuid in (("alpine", "first"), ("ubuntu", "second")):
-        result = await invoke(import_image, source, tag="base", pull="always", store=store, client=client)
+        result = await invoke(import_image, source, tag="base", import_policy="always", store=store, client=client)
         assert result == uuid
     lookup.assert_not_called()
     assert await invoke(import_image, "alpine", tag="base", store=store, client=client) == "second"
@@ -280,8 +285,8 @@ async def test_always_reimports_and_replaces_cached_uuid(mode, import_image, api
     assert not client.calls_for("inspect_find_image_by_tag")
 
 
-@pytest.mark.parametrize("pull", ["missing", "never", "always"])
-async def test_no_cache_bypasses_populated_store(mode, import_image, api, pull, mocker):
+@pytest.mark.parametrize("import_policy", ["missing", "never", "always"])
+async def test_no_cache_bypasses_populated_store(mode, import_image, api, import_policy, mocker):
     store = AsyncMemoryStore() if mode else SyncMemoryStore()
     client = api()
     client.mock("inspect_find_image_by_tag", "cached-uuid")
@@ -291,28 +296,32 @@ async def test_no_cache_bypasses_populated_store(mode, import_image, api, pull, 
     reader.mock("inspect_find_image_by_tag", "remote-uuid")
     lookup = mocker.spy(images, "async_lookup_result" if mode else "lookup_result")
     remember = mocker.spy(images, "async_remember_result" if mode else "remember_result")
-    result = await invoke(import_image, "alpine", pull=pull, no_cache=True, store=store, client=reader)
+    result = await invoke(
+        import_image, "alpine", import_policy=import_policy, no_cache=True, store=store, client=reader
+    )
     lookup.assert_not_called()
     remember.assert_not_called()
-    if pull == "always":
+    if import_policy == "always":
         assert result == "imported"
         assert not reader.calls_for("inspect_find_image_by_tag")
     else:
         assert result == "remote-uuid"
         assert not reader.calls_for("import_image")
 
-    assert await invoke(import_image, "alpine", pull="never", store=store, client=client) == "cached-uuid"
+    assert await invoke(import_image, "alpine", import_policy="never", store=store, client=client) == "cached-uuid"
     assert len(client.calls_for("inspect_find_image_by_tag")) == 1
 
 
-@pytest.mark.parametrize("pull", ["missing", "never"])
-async def test_no_cache_on_remote_miss(import_image, api, tmp_path, pull):
+@pytest.mark.parametrize("import_policy", ["missing", "never"])
+async def test_no_cache_on_remote_miss(import_image, api, tmp_path, import_policy):
     client = api()
     client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
     cache_dir = tmp_path / "cache"
-    if pull == "never":
+    if import_policy == "never":
         with pytest.raises(NotFoundError, match="alpine"):
-            await invoke(import_image, "alpine", pull=pull, no_cache=True, cache_dir=cache_dir, client=client)
+            await invoke(
+                import_image, "alpine", import_policy=import_policy, no_cache=True, cache_dir=cache_dir, client=client
+            )
         assert not client.calls_for("import_image")
     else:
         assert await invoke(import_image, "alpine", no_cache=True, cache_dir=cache_dir, client=client) == "imported"
@@ -322,16 +331,19 @@ async def test_no_cache_on_remote_miss(import_image, api, tmp_path, pull):
 
 
 async def test_import_cache_shared_between_sync_and_async(profile):
-    assert sync_import_image("alpine", pull="always", profile=profile, client_type=TrackingClient) == "imported"
     assert (
-        await async_import_image("alpine", pull="never", profile=profile, client_type=TrackingAsyncClient) == "imported"
+        sync_import_image("alpine", import_policy="always", profile=profile, client_type=TrackingClient) == "imported"
+    )
+    assert (
+        await async_import_image("alpine", import_policy="never", profile=profile, client_type=TrackingAsyncClient)
+        == "imported"
     )
     assert not TrackingAsyncClient.instances[-1].calls_for("inspect_find_image_by_tag")
     for changed in ({"project": "other"}, {"url": "https://other.invalid"}, {"token": "other-token"}):
         other = TrackingAsyncClient.from_profile(replace(profile, **changed))
         other.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
         with pytest.raises(NotFoundError):
-            await async_import_image("alpine", pull="never", client=other)
+            await async_import_image("alpine", import_policy="never", client=other)
         assert not other.calls_for("import_image")
 
 
@@ -351,12 +363,15 @@ async def test_omitted_tag_and_explicit_none_on_same_source(import_image, api):
 
 async def test_untagged_import_bypasses_cache(import_image, api, tmp_path):
     client = api()
-    for pull in ("missing", "missing", "always"):
+    for import_policy in ("missing", "missing", "always"):
         assert (
-            await invoke(import_image, "alpine", tag=None, pull=pull, cache_dir=tmp_path, client=client) == "imported"
+            await invoke(
+                import_image, "alpine", tag=None, import_policy=import_policy, cache_dir=tmp_path, client=client
+            )
+            == "imported"
         )
     with pytest.raises(NotFoundError, match="tag=None"):
-        await invoke(import_image, "alpine", tag=None, pull="never", cache_dir=tmp_path, client=client)
+        await invoke(import_image, "alpine", tag=None, import_policy="never", cache_dir=tmp_path, client=client)
     assert [call.kwargs["tag"] for call in client.calls_for("import_image")] == [None, None, None]
     assert not client.calls_for("inspect_find_image_by_tag")
     assert not client.calls_for("update_image_tag")
@@ -373,11 +388,11 @@ async def test_import_cache_lifetime(import_image, api, monkeypatch, options, el
     client.mock("inspect_find_image_by_tag", "remote-uuid")
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now)
-    assert await invoke(import_image, "alpine", client=client, pull="always", **options) == "imported"
+    assert await invoke(import_image, "alpine", client=client, import_policy="always", **options) == "imported"
     now += elapsed - 1
-    assert await invoke(import_image, "alpine", client=client, pull="never") == "imported"
+    assert await invoke(import_image, "alpine", client=client, import_policy="never") == "imported"
     now += 1
-    assert await invoke(import_image, "alpine", client=client, pull="never") == (
+    assert await invoke(import_image, "alpine", client=client, import_policy="never") == (
         "remote-uuid" if expires else "imported"
     )
     assert len(client.calls_for("inspect_find_image_by_tag")) == int(expires)
@@ -387,16 +402,16 @@ async def test_import_refresh_and_zero_ttl(import_image, api):
     client = api()
     client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
     await invoke(import_image, "alpine", client=client)
-    await invoke(import_image, "alpine", client=client, pull="always", cache_ttl=0)
+    await invoke(import_image, "alpine", client=client, import_policy="always", cache_ttl=0)
     with pytest.raises(NotFoundError):
-        await invoke(import_image, "alpine", client=client, pull="never")
+        await invoke(import_image, "alpine", client=client, import_policy="never")
     assert len(client.calls_for("inspect_find_image_by_tag")) == len(client.calls_for("import_image")) == 2
 
 
 @pytest.mark.parametrize(
     ("source", "options", "message"),
     [
-        ("alpine", {"pull": True}, "pull"),
+        ("alpine", {"import_policy": True}, "import_policy"),
         ("alpine", {"timeout": 0}, "timeout"),
         ("alpine", {"cache_ttl": -1}, "ttl"),
         ("  ", {}, "source"),
@@ -427,10 +442,10 @@ async def test_failed_refresh_preserves_cached_uuid(import_image, api, outcome):
     else:
         client.mock("wait_operation", operation_response(status=OperationStatus.FAILED))
         error = FailedOperationError
-    assert await invoke(import_image, "alpine", tag="base", pull="always", client=client) == "imported"
+    assert await invoke(import_image, "alpine", tag="base", import_policy="always", client=client) == "imported"
     with pytest.raises(error):
-        await invoke(import_image, "ubuntu", tag="base", pull="always", client=client)
-    assert await invoke(import_image, "ubuntu", tag="base", pull="never", client=client) == "imported"
+        await invoke(import_image, "ubuntu", tag="base", import_policy="always", client=client)
+    assert await invoke(import_image, "ubuntu", tag="base", import_policy="never", client=client) == "imported"
     assert len(client.calls_for("wait_operation")) == (1 if outcome == "submission-error" else 2)
     assert not client.calls_for("cancel_operation")
 
@@ -454,7 +469,7 @@ async def test_import_failure_keeps_cache_empty_and_borrowed_client_open(mode, i
         error = FailedOperationError
     store = AsyncMemoryStore() if mode else SyncMemoryStore()
     with pytest.raises(error) as raised:
-        await invoke(import_image, "alpine:latest", client=client, store=store, pull="always")
+        await invoke(import_image, "alpine:latest", client=client, store=store, import_policy="always")
     if isinstance(raised.value, FailedOperationError):
         assert raised.value.operation_uuid == "import-1"
         assert raised.value.error == ("registry denied" if outcome == "failed" else "image import produced no image")
@@ -578,21 +593,28 @@ async def test_connection_sources_and_conflicts(import_image, api, profile, monk
     monkeypatch.setenv("CONTREE_URL", "https://env.invalid")
     monkeypatch.setenv("CONTREE_TOKEN", "env-token")
     monkeypatch.setenv("CONTREE_PROJECT", "env-project")
-    await invoke(import_image, "alpine:latest", client_type=api, pull="always")
+    await invoke(import_image, "alpine:latest", client_type=api, import_policy="always")
     assert api.instances[-1].project == "env-project"
     assert api.instances[-1].opened == api.instances[-1].closed == 1
     await invoke(
-        import_image, "alpine:latest", client_type=api, pull="always", token="direct-token", project="direct-project"
+        import_image,
+        "alpine:latest",
+        client_type=api,
+        import_policy="always",
+        token="direct-token",
+        project="direct-project",
     )
     assert api.instances[-1].project == "direct-project"
     ini = tmp_path / "config.ini"
     ini.write_text(
         "[DEFAULT]\nprofile=local\n[profile:local]\ntype=iam\nurl=https://ini.invalid\ntoken=ini-token\nproject=ini-project\n"
     )
-    await invoke(import_image, "alpine:latest", client_type=api, pull="always", config_path=ini)
+    await invoke(import_image, "alpine:latest", client_type=api, import_policy="always", config_path=ini)
     assert api.instances[-1].project == "ini-project"
     with pytest.raises(ValueError, match="cannot be combined"):
-        await invoke(import_image, "alpine:latest", client_type=api, pull="always", profile=profile, token="other")
+        await invoke(
+            import_image, "alpine:latest", client_type=api, import_policy="always", profile=profile, token="other"
+        )
     with pytest.raises(ValueError, match="client cannot"):
         await invoke(import_image, "alpine:latest", client=api(), profile=profile)
 
