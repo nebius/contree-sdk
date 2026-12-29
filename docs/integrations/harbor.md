@@ -1,4 +1,11 @@
-# Run Harbor on ConTree
+---
+icon: anchor
+description: Run Harbor benchmarks and task verifiers in ConTree sandboxes.
+---
+
+# Harbor
+
+For reinforcement-learning rollouts, see {doc}`miles`.
 
 :::{note}
 The integration currently supports the minimum features needed to run Terminal

@@ -75,6 +75,7 @@ master_doc = "index"
 
 # -- Mintlify output --------------------------------------------------------
 
+mintlify_static_path = ["_static"]
 mintlify_docs_json = {
     "name": "ConTree SDK",
     "theme": "mint",

@@ -196,6 +196,8 @@ VM. See the complete [save-after-every-command examples](docs/python_sdk/getting
 | Try alternatives from a checkpoint               | [Branches](docs/python_sdk/branching.md)                   |
 | Control a running sandbox                        | [Operations](docs/python_sdk/operation.md)                 |
 | Connect deepagents                               | [Agent integration](docs/integrations/langchain.md)        |
+| Run Harbor benchmarks                            | [Harbor](docs/integrations/harbor.md)                      |
+| Run MILES training rollouts through Harbor       | [MILES](docs/integrations/miles.md)                        |
 | Override policy or replace components            | [Customization](docs/python_sdk/customization.md)          |
 | Upgrade from the old SDK                         | [Migration](docs/python_sdk/migration.md)                  |
 

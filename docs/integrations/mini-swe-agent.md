@@ -1,5 +1,6 @@
 ---
-icon: robot
+icon: wrench
+description: Check SDK compatibility for the bundled mini-swe-agent adapter.
 ---
 
 # mini-swe-agent

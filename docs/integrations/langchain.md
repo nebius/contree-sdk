@@ -1,5 +1,6 @@
 ---
 icon: robot
+description: Give LangChain DeepAgents access to a ConTree sandbox.
 ---
 
 # LangChain DeepAgents
