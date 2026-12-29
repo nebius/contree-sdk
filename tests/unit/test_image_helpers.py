@@ -120,26 +120,42 @@ def context(tmp_path):
         ("ubuntu", "ubuntu"),
         ("ubuntu:latest", "ubuntu:latest"),
         ("docker://docker.io/library/ubuntu:noble", "ubuntu:noble"),
+        ("team/app", "team/app"),
         ("ghcr.io/team/app:v1", "team/app:v1"),
+        ("registry.example:5000/team/app:v1", "team/app:v1"),
         ("localhost:5000/team/app:v1", "localhost:5000/team/app:v1"),
         (f"ghcr.io/team/app@{DIGEST}", f"team/app-{DIGEST}"),
+        (f"ubuntu:noble@{DIGEST}", f"ubuntu:noble-{DIGEST}"),
     ],
 )
 def test_derive_import_tag(source, tag):
     assert derive_import_tag(source) == tag
 
 
-async def test_missing_import_uses_source_tag(import_image, api):
+@pytest.mark.parametrize(
+    ("source", "registry_url", "tag"),
+    [
+        ("ubuntu", "docker://docker.io/library/ubuntu:latest", "ubuntu"),
+        ("ubuntu:noble", "docker://docker.io/library/ubuntu:noble", "ubuntu:noble"),
+        pytest.param(
+            ImageImportRegistry(url="docker://ghcr.io/team/app:v1"),
+            "docker://ghcr.io/team/app:v1",
+            "team/app:v1",
+            id="registry-object",
+        ),
+    ],
+)
+async def test_missing_import_uses_source_tag(import_image, api, source, registry_url, tag):
     client = api()
     client.mock("inspect_find_image_by_tag", error=NotFoundError(404, "missing"))
 
-    assert await invoke(import_image, "ubuntu:noble", client=client) == "imported"
+    assert await invoke(import_image, source, client=client) == "imported"
 
     [lookup] = client.calls_for("inspect_find_image_by_tag")
-    assert lookup.args == ("ubuntu:noble",)
+    assert lookup.args == (tag,)
     [request] = client.calls_for("import_image")
-    assert request.args[0].url == "docker://docker.io/library/ubuntu:noble"
-    assert request.kwargs["tag"] == "ubuntu:noble"
+    assert request.args[0].url == registry_url
+    assert request.kwargs["tag"] == tag
     assert not client.calls_for("update_image_tag")
 
 
