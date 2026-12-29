@@ -14,9 +14,9 @@ from contree_sdk.session.base import require_str
 from .context import AsyncBuildContext, BuildContext, resolve_stage_ref
 from .keyword import DockerKeyword
 from .kw_run import MaterializeKeyword
+from .references import normalize_registry_url
 
 
-DOCKER_HUB = "docker.io"
 FROM_WITH_ALIAS_PARTS = 3
 
 
@@ -128,30 +128,6 @@ async def seal_stage_async(ctx: AsyncBuildContext) -> None:
         ctx.stage_settings[ctx.current_stage_alias] = settings
     if ctx.current_stage_alias:
         ctx.stages[ctx.current_stage_alias] = ctx.last_image
-
-
-def normalize_registry_url(ref: str) -> str:
-    # normalise an image reference to docker://registry/path:tag
-    if ref.startswith("docker://"):
-        return ref
-
-    parts = ref.split("/")
-    if len(parts) == 1:
-        registry = DOCKER_HUB
-        image_path = f"library/{parts[0]}"
-    elif "." in parts[0] or ":" in parts[0]:
-        registry = parts[0]
-        remaining = "/".join(parts[1:])
-        image_path = f"library/{remaining}" if registry == DOCKER_HUB and "/" not in remaining else remaining
-    else:
-        registry = DOCKER_HUB
-        image_path = "/".join(parts)
-
-    last_segment = image_path.rsplit("/", 1)[-1]
-    if ":" not in last_segment:
-        image_path += ":latest"
-
-    return f"docker://{registry}/{image_path}"
 
 
 def resolve_or_import(ctx: BuildContext, ref: str) -> str:
