@@ -202,8 +202,8 @@ VM. See the complete [save-after-every-command examples](docs/python_sdk/getting
 | Upgrade from the old SDK                         | [Migration](docs/python_sdk/migration.md)                  |
 
 The [documentation](https://nebius.github.io/contree-sdk/) includes API references and
-failure-handling examples. The mini-swe-agent 2.4.6 bundled adapter needs a port
-before it can use this API; see the [compatibility note](docs/integrations/mini-swe-agent.md).
+failure-handling examples. For the bundled adapter that uses SDK 0.3.6, see the
+[mini-swe-agent guide](docs/integrations/mini-swe-agent.md).
 
 ## Develop and test
 

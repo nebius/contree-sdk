@@ -118,7 +118,7 @@ Give your agent access to a ConTree sandbox.
 {material-regular}`build;1.35em`
 ```
 
-Check compatibility with the bundled ConTree adapter.
+Run mini-swe-agent in ConTree sandboxes.
 ````
 `````
 

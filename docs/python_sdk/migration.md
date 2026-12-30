@@ -87,8 +87,9 @@ for selecting a completed result without rerunning the command.
 #### Other extension points
 
 Use `ContreeSandbox` for sync executors and `ContreeAsyncSandbox` for async
-executors. See {doc}`../integrations/langchain`. The mini-swe-agent 2.4.6 adapter
-still uses the removed API; see {doc}`../integrations/mini-swe-agent`.
+executors. See {doc}`../integrations/langchain`. If you use the bundled
+mini-swe-agent adapter, keep it on SDK 0.3.6 as shown in the
+{doc}`mini-swe-agent guide <../integrations/mini-swe-agent>`.
 
 For Dockerfile builds, use {doc}`building-images`. Direct builder classes and
 custom directives are covered in {doc}`advanced` and {doc}`customization`.
