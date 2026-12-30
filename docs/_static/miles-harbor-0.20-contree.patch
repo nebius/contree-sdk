@@ -1,0 +1,150 @@
+diff --git a/agent_server/trial_runner.py b/agent_server/trial_runner.py
+index cd7eb6e..b5b4c1d 100644
+--- a/agent_server/trial_runner.py
++++ b/agent_server/trial_runner.py
+@@ -12,6 +12,7 @@ import json
+ import logging
+ import os
+ import re
++import signal
+ import sys
+ import traceback
+ from pathlib import Path
+@@ -189,6 +190,14 @@ def _opencode_model_name(model: str) -> str:
+     return f"{provider}/{model_id}"
+
+
++def _environment_import_path() -> str:
++    return os.environ.get("HARBOR_ENV_IMPORT_PATH", "").strip()
++
++
++def _uses_local_docker() -> bool:
++    return not _environment_import_path() and os.getenv("HARBOR_ENV_TYPE", "docker").lower() != "daytona"
++
++
+ def _environment_config() -> Any:
+     """Build the trial environment, including an optional memory override.
+
+@@ -208,6 +217,9 @@ def _environment_config() -> Any:
+                 f"got {raw_memory_mb!r}"
+             )
+
++    if import_path := _environment_import_path():
++        return EnvironmentConfig(import_path=import_path, override_memory_mb=override_memory_mb)
++
+     if os.getenv("HARBOR_ENV_TYPE", "docker").lower() == "daytona":
+         disk_gb = int(os.getenv("HARBOR_DAYTONA_DISK_GB", "10"))
+         auto_snap = os.getenv("HARBOR_DAYTONA_AUTO_SNAPSHOT", "1").lower() in ("1", "true", "t")
+@@ -350,6 +362,8 @@ async def _run_trial(request: RunRequest) -> dict[str, Any]:
+
+         task_path = Path(task_path)
+         agent_kwargs, agent_env = _agent_connection_config(request)
++        if request.agent_name == "mini-swe-agent" and (version := os.getenv("HARBOR_MINI_SWE_AGENT_VERSION")):
++            agent_kwargs["version"] = version
+
+         if "openai" in request.model:
+             agent_kwargs["model_info"] = {
+@@ -404,7 +418,7 @@ async def _run_trial(request: RunRequest) -> dict[str, Any]:
+         trial = await Trial.create(config)
+         # compose-project teardown is docker-only; daytona sandboxes are ephemeral
+         compose_project = None
+-        if os.getenv("HARBOR_ENV_TYPE", "docker").lower() != "daytona":
++        if _uses_local_docker():
+             compose_project = _trial_compose_project(trial)
+         result = await trial.run()
+
+@@ -458,11 +472,18 @@ async def run_trial_in_subprocess(request: RunRequest) -> dict[str, Any]:
+     try:
+         out, err = await proc.communicate(blob.encode())
+     except asyncio.CancelledError:
+-        # On /flush the awaiting task is cancelled; the child is NOT reaped
+-        # automatically, so it would keep running the full trial (and holding a
+-        # Daytona sandbox) until it finishes. Kill and reap it before re-raising.
+-        proc.kill()
+-        await proc.wait()
++        if _environment_import_path():
++            # asyncio.run handles SIGINT by cancelling the trial so Harbor can stop its sandbox.
++            if proc.returncode is None:
++                try:
++                    proc.send_signal(signal.SIGINT)
++                except ProcessLookupError:
++                    pass
++            await proc.communicate()
++        else:
++            # Reap the subprocess when the server cancels the request.
++            proc.kill()
++            await proc.wait()
+         raise
+     for line in reversed(out.decode(errors="replace").splitlines()):
+         if line.startswith(_WORKER_RESULT_MARKER):
+diff --git a/miles_agent_server.py b/miles_agent_server.py
+index 687526d..8886b35 100644
+--- a/miles_agent_server.py
++++ b/miles_agent_server.py
+@@ -60,6 +60,7 @@ from agent_server.teardown import _cancel_all_inflight, _kill_trial_containers
+ from agent_server.trial_runner import (
+     _discard_active_task,
+     _register_active_task,
++    _uses_local_docker,
+     run_trial_in_subprocess,
+ )
+ from server_dashboard.dashboard import create_dashboard_app
+@@ -82,9 +83,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+     _state.semaphore = asyncio.Semaphore(max_concurrent)
+     logger.info(f"Initialized semaphore with max_concurrent={max_concurrent}")
+     checker_task = asyncio.create_task(_health_checker_loop())
+-    # no local docker in daytona mode → skip the docker build-cache prune loop
+-    _daytona = os.getenv("HARBOR_ENV_TYPE", "docker").lower() == "daytona"
+-    prune_task = None if _daytona else asyncio.create_task(_docker_prune_loop())
++    prune_task = asyncio.create_task(_docker_prune_loop()) if _uses_local_docker() else None
+     try:
+         yield
+     finally:
+@@ -335,9 +334,9 @@ async def flush_all_endpoint(
+     result: dict[str, Any] = {}
+     if request.cancel_tasks:
+         result["cancelled_tasks"] = _cancel_all_inflight()
+-    if request.kill_containers:
++    if request.kill_containers and _uses_local_docker():
+         result.update(await _kill_trial_containers())
+-    if request.prune:
++    if request.prune and _uses_local_docker():
+         result["prune"] = await _prune_docker()
+     logger.warning("flush_all: %s", result)
+     return result
+@@ -388,8 +387,7 @@ def main():
+     )
+     args = parser.parse_args()
+
+-    # daytona runs in the cloud (no local docker) → skip the Docker Hub login guard
+-    if os.getenv("HARBOR_ENV_TYPE", "docker").lower() != "daytona":
++    if _uses_local_docker():
+         _check_docker_login()
+
+     _state.agent_timeout_sec = args.agent_timeout
+diff --git a/src/harbor/models/trial/paths.py b/src/harbor/models/trial/paths.py
+index 7bc43f9..4e3d02d 100644
+--- a/src/harbor/models/trial/paths.py
++++ b/src/harbor/models/trial/paths.py
+@@ -42,6 +42,10 @@ class EnvironmentPaths:
+     reward_text_path: PurePosixPath = verifier_dir / "reward.txt"
+     reward_json_path: PurePosixPath = verifier_dir / "reward.json"
+
++    @property
++    def user_agent_dir(self) -> PurePosixPath:
++        return self.logs_dir / "user-agent"
++
+     @classmethod
+     def for_windows(cls) -> "EnvironmentPaths":
+         """Create paths for Windows containers (C: drive prefix)."""
+@@ -191,6 +195,10 @@ class TrialPaths:
+         """
+         return self.trial_dir / "agent"
+
++    @property
++    def user_agent_dir(self) -> Path:
++        return self.trial_dir / "user-agent"
++
+     @property
+     def artifacts_dir(self) -> Path:
+         """

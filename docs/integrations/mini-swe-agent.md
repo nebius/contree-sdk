@@ -1,17 +1,36 @@
 ---
-icon: robot
+icon: wrench
+description: Run mini-swe-agent in ConTree sandboxes.
 ---
 
 # mini-swe-agent
 
-The `ContreeEnvironment` bundled with mini-swe-agent 2.4.6 uses the previous SDK
-API, including `ContreeSync` and SDK image objects. Those imports are removed in
-this release. That adapter cannot run with the new session API.
+Use `--environment-class contree` to run
+[mini-swe-agent](https://mini-swe-agent.com/latest/) in ConTree sandboxes. See the
+[adapter reference](https://mini-swe-agent.com/latest/reference/environments/contree/)
+for environment options.
 
-Installing `mini-swe-agent[contree]` does not by itself port the adapter.
-Use {doc}`langchain` for a supported integration, or adapt the environment to
-`ContreeSession` and its `run()` result. The public execution contracts are described
-in {doc}`../python_sdk/customization`.
+:::{warning}
+Use `contree-sdk==0.3.6` with the bundled adapter. Support for the SDK 0.5
+session API is planned.
+:::
 
-This compatibility statement applies to the inspected 2.4.6 adapter. Check the
-adapter shipped with another mini-swe-agent version before using it.
+## SWE-bench example
+
+Use your active ConTree profile, or set `NEBIUS_API_KEY` and `NEBIUS_PROJECT_ID`
+for Token Factory. Use your default mini-swe-agent model or add
+`--model provider/model`. The model needs tool calling and provider credentials.
+
+Run the first task in SWE-bench Verified with mini-swe-agent's built-in preset.
+
+```bash
+uv tool run --python 3.12 \
+  --from 'mini-swe-agent[contree]==3.1.0' --with 'contree-sdk==0.3.6' \
+  mini-extra swebench --environment-class contree \
+  --config swebench --config 'environment.contree_config={}' \
+  --subset verified --split test --slice 0:1 \
+  --output results/contree-swebench
+```
+
+Find the task trajectory in `results/contree-swebench/`. For startup errors,
+check `minisweagent.log` in the same directory.
