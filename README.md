@@ -198,12 +198,12 @@ VM. See the complete [save-after-every-command examples](docs/python_sdk/getting
 | Connect deepagents                               | [Agent integration](docs/integrations/langchain.md)        |
 | Run Harbor benchmarks                            | [Harbor](docs/integrations/harbor.md)                      |
 | Run MILES training rollouts through Harbor       | [MILES](docs/integrations/miles.md)                        |
+| Run mini-swe-agent in ConTree                    | [mini-swe-agent](docs/integrations/mini-swe-agent.md)      |
 | Override policy or replace components            | [Customization](docs/python_sdk/customization.md)          |
 | Upgrade from the old SDK                         | [Migration](docs/python_sdk/migration.md)                  |
 
 The [documentation](https://nebius.github.io/contree-sdk/) includes API references and
-failure-handling examples. For the bundled adapter that uses SDK 0.3.6, see the
-[mini-swe-agent guide](docs/integrations/mini-swe-agent.md).
+failure-handling examples.
 
 ## Develop and test
 
